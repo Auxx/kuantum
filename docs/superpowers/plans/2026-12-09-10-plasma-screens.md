@@ -37,8 +37,12 @@ XML from plan 01 copied to `protocols/`, `tokio` watch.
 - `brightness_percent`: Plasma's brightness converted to whole percent as
   report § 1 records: the protocol unit is 0–10000, so `round(v / 100)`.
   `None` when the output has no brightness capability.
-- `edid::hash(edid: &[u8]) -> String`: 64-bit FNV-1a of the bytes as 16
-  lowercase hex digits; an empty EDID hashes to `""`.
+- `edid::hash(edid: &[u8]) -> String`: 64-bit FNV-1a of the first 128
+  bytes (the base block; all of them if fewer) as 16 lowercase hex digits;
+  an empty EDID hashes to `""`. libddcutil gives only the base block while
+  Plasma gives the whole EDID, so pairing compares base blocks
+  (REQ-MON-003); test `edid_hash_uses_base_block` (a 256-byte EDID hashes
+  like its first 128 bytes).
 - A screen is a laptop panel when its output name starts with `eDP`, `LVDS`
   or `DSI`, or the protocol marks it internal (report § 1) _(plan's call)_.
 

@@ -64,8 +64,8 @@ before it ends (NF-1.4).
   values (brightness, HDR) starts no detection.
 - **AC-MON-002.3** A display that answers a read of `0x10` is usable, and
   its current and maximum brightness are kept. A display that doesn't is
-  logged with the reason and is not usable; it still counts for pairing
-  (AC-MON-003.3, AC-MON-003.8).
+  logged with the reason and is not usable; it still takes part in pairing
+  (AC-MON-003.1 to AC-MON-003.6, AC-MON-003.8).
 - **AC-MON-002.4** Until detection ends, every screen that isn't a laptop
   panel is marked `detecting` in the state document with its level `null`,
   and a level request for it is refused ("Still looking for DDC/CI on
@@ -84,7 +84,10 @@ The rules run in order, each on the screens and displays the earlier rules
 left. (Rules 3–5 are D-2.4's; the order of rules 1 and 2, the connector
 rule's details and the memory are _(My call.)_; the order rule is an owner
 decision, 2026-12-09.) A pairing is remembered as the display's I²C bus
-number and a hash of its EDID, with whether the user chose it.
+number and a hash of its EDID, with whether the user chose it. EDIDs are
+compared and remembered by their first 128 bytes (the base block), because
+libddcutil gives only those while Plasma gives the whole EDID (256 bytes on
+the owner's monitors, technical checks § 1 and § 2). _(My call.)_
 
 **Acceptance criteria**
 
@@ -99,13 +102,13 @@ number and a hash of its EDID, with whether the user chose it.
 - **AC-MON-003.3** **Connector.** Next, a display is paired with a screen
   when libddcutil found the display's connector by its I²C bus (not by
   EDID), that connector is the screen's output name, and no other display
-  found (usable or not, paired or not) reports the same connector. A
-  connector libddcutil found by EDID is ignored. So with a usable display
-  reporting `DP-2` by bus and a display that doesn't answer DDC/CI
-  reporting `DP-2` too, neither is paired by this rule.
+  found (usable or not, paired or not) reports the same connector by its
+  I²C bus. A connector libddcutil found by EDID is ignored. So with a
+  usable display reporting `DP-2` by bus and a display that doesn't answer
+  DDC/CI reporting `DP-2` by bus too, neither is paired by this rule.
 - **AC-MON-003.4** **EDID.** Next, a display is paired with a screen when
-  their EDID (non-empty) is equal and no other remaining screen or display
-  has the same one.
+  their EDIDs (non-empty, first 128 bytes) are equal and no other remaining
+  screen or display has the same one.
 - **AC-MON-003.5** **Order.** Last, the remaining screens sorted by output
   name are paired one to one with the remaining displays sorted by I²C bus
   number. On the owner's machine (libddcutil reports connector `DP-2`, found
@@ -120,10 +123,13 @@ number and a hash of its EDID, with whether the user chose it.
   it (`pairing DP-2 ↔ i2c-8 (order)`), and each screen left without a
   display (NF-2.3).
 - **AC-MON-003.8** Every pairing, chosen or made by the rules, is remembered
-  in the settings, keyed by the screen's output name, and kept for as long
-  as both the screen and the display are found, whether the display answers
-  DDC/CI or not; so a pairing that was right stays right when a monitor
-  stops answering or another display's bus number moves.
+  in the settings, keyed by the screen's output name, until a later pairing
+  for that screen replaces it. It is used whenever both the screen and the
+  display (by I²C bus and EDID) are found, whether the display answers
+  DDC/CI or not; while either is missing (a monitor in standby, which
+  disconnects it) it is kept but not used. So a pairing that was right, or
+  that the user corrected, stays right when a monitor is turned off and on,
+  stops answering, or another display's bus number moves.
 
 ## REQ-MON-004: Main slider and levels
 
@@ -147,12 +153,19 @@ main slider drives, 2026-12-09; the range rules are _(My call.)_)
   on a `ddcci` screen, 100 percent of Plasma's brightness on the others. The
   default range is 0–100. With range 0–100 and a monitor maximum of 200,
   level 50 sends 100.
-- **AC-MON-004.4** A screen's level is worked out back from its current
-  brightness through its range, rounded the same way; brightness below the
-  range's minimum is level 0, above its maximum level 100. Nothing is sent
-  to the screen until a request changes its level. _(My call.)_
-- **AC-MON-004.5** A laptop panel's level 0 sends Plasma's brightness 0, the
-  lowest Plasma's own widget allows; KWin keeps the panel lit at it
+- **AC-MON-004.4** The service keeps the level it last set for each screen,
+  and steps and drags start from that level. Because neighbouring levels can
+  send the same brightness (range 10–80: levels 1 and 2 both send 11), it
+  works a level out back from brightness only when the brightness differs
+  from what it last sent: at detection, on a read after `Refresh`, or when
+  Plasma reports a brightness Kuantum didn't send. That level is worked out
+  through the range, rounded the same way; brightness below the range's
+  minimum is level 0, above its maximum level 100, and nothing is sent to
+  the screen until a request changes its level. So repeated steps of 1
+  always move the level. _(My call.)_
+- **AC-MON-004.5** With a range minimum of 0 (the default), a laptop
+  panel's level 0 sends Plasma's brightness 0, the lowest Plasma's own
+  widget allows; KWin keeps the panel lit at it
   (technical checks § 3). There is no other floor.
 
 ## REQ-MON-005: Difference mode
@@ -163,8 +176,10 @@ gap** (the default) or **Match the dimmest**. The setting itself is
 REQ-SET's; the keys and scrolling are REQ-IN's. A **step** is a change of
 _n_ levels from a key press or a scroll (REQ-IN). Levels are compared, not
 what is sent, so screens with different ranges match by slider position.
-Screens whose level isn't known yet (`detecting`) take no part. (Owner
-decision, 2026-12-09, unless marked.)
+Screens whose level isn't known (`detecting`, or no brightness Plasma
+offers) take no part; with none whose level is known, steps and the All
+monitors slider change nothing. (Owner decision, 2026-12-09, unless
+marked.)
 
 **Acceptance criteria**
 
@@ -243,13 +258,20 @@ tool's (technical checks § 3). _(My call.)_
   Software brightness outside 0–100 is never sent.
 - **AC-MON-007.2** HDR peak brightness is accepted from 100 to 2000 nits,
   and HDR normal brightness from 50 nits up to the screen's HDR peak
-  brightness (never above 2000), both in steps of 10 nits; a value outside
-  its range is refused without reaching Plasma. The state document gives
-  both ranges and the step.
+  brightness (never above 2000); any whole number of nits in range is
+  accepted, and the step of 10 nits is the sliders' (Plasma's own values,
+  such as 203, are off it). A value outside its range is refused without
+  reaching Plasma. The state document gives both ranges and the step.
+- **AC-MON-007.4** Setting HDR peak brightness below the current HDR normal
+  brightness also lowers HDR normal brightness to the new peak, in the
+  same change, as the HDR Calibration tool does (technical checks § 3).
+  _(My call.)_
 - **AC-MON-007.3** A control the bound protocol version or the screen
-  doesn't offer (no brightness capability, no HDR) is `null` in the state
-  document, and a request for it is refused; the service doesn't fail
-  (NF-5.2).
+  doesn't offer (no brightness capability, no HDR) is shown as missing in
+  the state document (`software` is `null`; `hdr.supported` is false and
+  the other `hdr` fields are `null`), and a request for it is refused; a
+  `software` screen without brightness has level `null` and refuses
+  `SetLevel`. The service doesn't fail (NF-5.2).
 
 ## REQ-MON-008: Service interface
 
@@ -282,8 +304,9 @@ request belongs to the requirement it cites.
   detecting) returns the D-Bus error
   `org.freedesktop.DBus.Error.InvalidArgs` with a readable English message,
   and changes nothing: the state document afterwards is identical to the
-  one before. A change Plasma refuses returns
-  `org.freedesktop.DBus.Error.Failed` with Plasma's reason.
+  one before. A change Plasma refuses returns the same error with Plasma's
+  reason. `SetName` is the one request that takes any output name,
+  connected or not (REQ-SET).
 
 ### The state document
 
@@ -343,7 +366,7 @@ The document for the owner's two monitors, `DP-2` renamed Left with range
 | `version`            | string                | Kuantum's version, as `Version`                                                                                                                                                 |
 | `differenceMode`     | string                | `keep-gap` or `match-dimmest` (REQ-MON-005)                                                                                                                                     |
 | `ownKeys`            | bool                  | Whether **Brightness keys control Kuantum** is on (REQ-SET)                                                                                                                     |
-| `plasmaDdcCi`        | bool                  | Plasma's DDC/CI switch as KDE Integration shows it: true when it is on for any DDC/CI screen (REQ-SET)                                                                          |
+| `plasmaDdcCi`        | bool                  | Plasma's DDC/CI switch as KDE Integration shows it: true when it is on for any screen that has it, false with none (REQ-SET)                                                     |
 | `allLevel`           | integer or null       | The All monitors level (AC-MON-005.5)                                                                                                                                           |
 | `screens`            | array                 | One entry per screen, sorted by output name                                                                                                                                     |
 | `.output`            | string                | Output name                                                                                                                                                                     |
@@ -355,7 +378,7 @@ The document for the owner's two monitors, `DP-2` renamed Left with range
 | `.level`             | integer or null       | The main slider's level; `null` while unknown                                                                                                                                   |
 | `.range`             | [integer, integer]    | The range's minimum and maximum, in percent                                                                                                                                     |
 | `.display`           | object or null        | The paired DDC/CI display, `{id, label}`; `null` for `backlight` and `software`                                                                                                 |
-| `.software`          | object or null        | Software brightness, `{percent, viaDdcCi}`; `viaDdcCi` is true when HDR is off, Plasma's DDC/CI switch is on and the screen is `ddcci`. `null` when Plasma offers none (AC-MON-007.3) |
+| `.software`          | object or null        | Software brightness (the backlight on a panel), `{percent, viaDdcCi}`; `viaDdcCi` is true when HDR is off, Plasma's DDC/CI switch is on and the screen is `ddcci`. `null` when Plasma offers none (AC-MON-007.3) |
 | `.hdr`               | object                | `{supported, on, peak, normal, peakRange, normalRange, step}`, nits; when `supported` is false every other field is `null` (AC-MON-007.2, AC-MON-007.3)                         |
 | `displays`           | array                 | Every usable DDC/CI display, sorted by I²C bus, `{id, label}`: `id` is `i2c-N`, `label` is `DDC/CI on i2c-N (<model>)`                                                          |
 
@@ -364,12 +387,12 @@ The document for the owner's two monitors, `DP-2` renamed Left with range
 | Request                                | Does                                                                                                                                                        | Behaviour in      |
 | -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------- |
 | `SetLevel(s output, i level)`          | Sets one screen's main slider to a level 0–100                                                                                                              | REQ-MON-004       |
-| `BeginAllDrag()`                       | Starts a drag of the All monitors slider from the current levels. Any other level change ends it; `SetAllLevel` without it starts one                     | AC-MON-005.6, .7  |
+| `BeginAllDrag()`                       | Starts a drag of the All monitors slider from the current levels. A `SetLevel`, `Step` or `Identify` request, or a screen added or removed, ends it; brightness Plasma reports or a read finds doesn't. `SetAllLevel` without a drag starts one | AC-MON-005.6, .7  |
 | `SetAllLevel(i level)`                 | Moves the All monitors slider to a level 0–100, through the difference mode                                                                                 | AC-MON-005.6, .7  |
 | `Step(i delta)`                        | Moves every screen by `delta` levels (−100 to 100) through the difference mode                                                                              | REQ-MON-005, REQ-IN |
 | `Refresh()`                            | Reads every DDC/CI screen's brightness again, in the background; skips screens still detecting                                                             | AC-MON-006.3      |
 | `SetSoftwareBrightness(s output, i percent)` | Sets software brightness (or the backlight) to a percent 0–100, with no range applied                                                                  | REQ-MON-007       |
-| `SetHdrPeak(s output, i nits)`         | Sets HDR peak brightness; refused while HDR is off                                                                                                          | AC-MON-007.2      |
+| `SetHdrPeak(s output, i nits)`         | Sets HDR peak brightness; refused while HDR is off                                                                                                          | AC-MON-007.2, .4  |
 | `SetHdrNormal(s output, i nits)`       | Sets HDR normal brightness; refused while HDR is off                                                                                                        | AC-MON-007.2      |
 | `SetHdr(s output, b on)`               | Turns HDR on or off; refused on a screen without HDR                                                                                                        | REQ-MON-007       |
 | `SetName(s output, s name)`            | Renames a screen; an empty name brings back the default                                                                                                     | REQ-SET           |
@@ -377,7 +400,7 @@ The document for the owner's two monitors, `DP-2` renamed Left with range
 | `SetPairing(s output, s display)`      | The user's pairing: a display `id`, `""` for **None (software brightness)**, or `"auto"` to forget the user's choice                                        | AC-MON-003.1, REQ-SET |
 | `Identify(s output)`                   | Makes the screen blink                                                                                                                                      | REQ-SET           |
 | `SetDifferenceMode(s mode)`            | `keep-gap` or `match-dimmest`                                                                                                                               | REQ-MON-005, REQ-SET |
-| `SetPlasmaDdcCi(b on)`                 | Turns Plasma's DDC/CI switch on or off for every DDC/CI screen                                                                                             | REQ-SET           |
+| `SetPlasmaDdcCi(b on)`                 | Turns Plasma's DDC/CI switch on or off for every screen that has it                                                                                        | REQ-SET           |
 | `SetOwnKeys(b on)`                     | Turns **Brightness keys control Kuantum** on or off                                                                                                         | REQ-SET, REQ-IN   |
 
 The D-Bus signatures are the argument types in order: `SetLevel` is `si`,

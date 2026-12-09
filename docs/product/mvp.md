@@ -202,10 +202,11 @@ units), as in the [mockup](#popup-mockup).
 
 - One slider, **All monitors**, with a brightness icon and the level shown
   as a number. (Owner decision, 2026-12-09.)
-- It follows the difference mode (area 1, REQ-MON-005): with **Keep the gap** it shows
-  the average level of all screens, and dragging moves every screen by the
-  distance dragged, measured from the levels when the drag started and
-  clamped to 0–100 per screen, so dragging to an end and back restores the
+- It follows the difference mode (area 1,
+  [REQ-MON-005](../requirements/monitors.md#req-mon-005-difference-mode)):
+  with **Keep the gap** it shows the average level of all screens, and
+  dragging moves every screen by the distance dragged, measured from the
+  levels when the drag started and clamped to 0–100 per screen, so dragging to an end and back restores the
   balance. With **Match the dimmest** it shows the lowest level, and dragging
   sets every screen to the slider's level. (Owner decision for following the
   mode, 2026-12-09; the drag details are my call.)
@@ -280,9 +281,10 @@ Simple mode                  Advanced mode               Left expanded
 
 ### 3. Keys and scrolling ([REQ-IN](../requirements/input.md))
 
-**Difference mode.** See REQ-MON-005: it moved to area 1, because the All
-monitors slider (area 2) needs it before the keys exist. The keys and
-scrolling below go through it.
+**Difference mode.** See
+[REQ-MON-005](../requirements/monitors.md#req-mon-005-difference-mode): it
+moved to area 1, because the All monitors slider (area 2) needs it before
+the keys exist. The keys and scrolling below go through it.
 
 **Brightness keys.** (Owner decision, 2026-12-09.)
 
@@ -363,8 +365,8 @@ Monitors
   goes back to where it was. It works the same on screens without DDC/CI.
   _(My call.)_
 - **Minimum** and **Maximum**: whole numbers, 0 ≤ minimum < maximum ≤ 100.
-- **Difference mode** (area 1, REQ-MON-005): the two choices, **Keep the gap** by
-  default.
+- **Difference mode** (area 1, REQ-MON-005): the two choices, **Keep the
+  gap** by default.
 - A screen's settings (name, range, chosen pairing) are kept by output
   name, so they survive restarts. A monitor moved to another port starts
   with defaults. _(My call.)_

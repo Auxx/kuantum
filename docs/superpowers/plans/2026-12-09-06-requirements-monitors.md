@@ -70,7 +70,7 @@ fixed names. The MVP and overview are updated to point here.
 | REQ-MON-004 | Main slider and levels       | .1 kind: `ddcci`, `backlight`, `software`; .2 level 0 → minimum, 100 → maximum, even, rounded; .3 percent of the screen's maximum, default 0–100; .4 out-of-range shown as 0/100; .5 backlight level 0 → brightness 0 |
 | REQ-MON-005 | Difference mode              | .1 Keep the gap step; .2 clamped, gap not remembered; .3 Match the dimmest step; .4 levels compared; .5 All monitors shows average / lowest; .6 Keep-the-gap drag from start levels; .7 Match drag sets all |
 | REQ-MON-006 | Speed and failures           | .1 a worker per display, kept open; .2 latest value wins; .3 no verify, read at detection and refresh; .4 one retry, then a warning until a write succeeds; .5 one display never blocks another |
-| REQ-MON-007 | Plasma's per-screen controls | .1 software, HDR peak, HDR normal, HDR on/off read and written through Plasma; .2 the HDR ranges; .3 a control Plasma doesn't offer is absent                             |
+| REQ-MON-007 | Plasma's per-screen controls | .1 software, HDR peak, HDR normal, HDR on/off read and written through Plasma; .2 the HDR ranges; .3 a control Plasma doesn't offer is absent; .4 peak below normal lowers normal |
 | REQ-MON-008 | Service interface            | .1 bus name, path, interface; .2 `Version`, `InterfaceVersion`; .3 `GetState`, `StateChanged`, the document's fields; .4 the requests; .5 a refused request is an error and changes nothing |
 
 - [ ] **Step 1: Write `docs/requirements/monitors.md`** with the eight
