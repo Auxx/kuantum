@@ -1,0 +1,56 @@
+# PR checks (REQ-REL-001): formatting, Clippy and the tests, in a Fedora
+# container so the service builds against the libraries Fedora ships, for
+# every pull request and every push to master.
+name: checks
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+
+permissions:
+  contents: read
+
+# A new push to a pull request cancels its superseded run.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    container: registry.fedoraproject.org/fedora:45
+    steps:
+      # libddcutil and Wayland are linked from plan 12 and plan 10 on; they
+      # are installed from the start so the image doesn't change later.
+      - name: Install packages
+        run: dnf install -y gcc git pkgconf-pkg-config libddcutil-devel wayland-devel
+
+      - name: Install rustup
+        run: |
+          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
+            | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - uses: actions/checkout@v5
+
+      # The toolchain pinned in rust-toolchain.toml, with rustfmt and Clippy.
+      - name: Install the toolchain
+        run: rustup toolchain install
+
+      # Keyed on rust-toolchain.toml (its default), so a toolchain change
+      # starts from a clean target/.
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: fmt
+        run: cargo fmt --check
+
+      - name: clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: test
+        run: cargo test
