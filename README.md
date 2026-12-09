@@ -32,6 +32,13 @@ logs to stderr. Set `KUANTUM_DEBUG=1` to add debug lines:
 KUANTUM_DEBUG=1 cargo run
 ```
 
+When the session's D-Bus starts the service, its log goes to the user's
+journal:
+
+```sh
+journalctl --user -t kuantum
+```
+
 Only one copy runs at a time: a second one logs "Kuantum is already
 running" and exits.
 
