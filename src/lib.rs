@@ -4,4 +4,5 @@
 pub mod dbus;
 pub mod levels;
 pub mod log;
+pub mod settings;
 pub mod state;
