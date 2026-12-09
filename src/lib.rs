@@ -6,6 +6,7 @@ pub mod ddc;
 pub mod edid;
 pub mod levels;
 pub mod log;
+pub mod pairing;
 pub mod plasma;
 pub mod settings;
 pub mod state;
