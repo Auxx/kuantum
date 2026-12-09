@@ -2,6 +2,8 @@
 //!
 //! Usage:
 //!   ddc-spike [--no-config] [--quiet] detect
+//!   ddc-spike [--no-config] [--quiet] write <value>
+//!   ddc-spike [--no-config] [--quiet] drag [--no-verify] <from> <to>
 //!
 //! `--no-config` passes DDCA_INIT_OPTIONS_DISABLE_CONFIG_FILE, `--quiet`
 //! passes DDCA_SYSLOG_NEVER (otherwise DDCA_SYSLOG_NOT_SET, the library's
@@ -189,6 +191,235 @@ fn detect() {
     list(true);
 }
 
+/// Raw libddcutil pointers moved to another thread. libddcutil 2.x+ is
+/// documented as thread safe; whether a handle opened in one thread works in
+/// another is one of the things `write` checks.
+#[derive(Clone, Copy)]
+struct SendPtr(*mut std::ffi::c_void);
+unsafe impl Send for SendPtr {}
+impl SendPtr {
+    fn get(self) -> *mut std::ffi::c_void {
+        self.0
+    }
+}
+
+/// Writes 0x10 and returns (rc, how long the call took).
+fn write_one(dh: DDCA_Display_Handle, value: u16) -> (i32, Duration) {
+    let t = Instant::now();
+    let rc = unsafe { ddca_set_non_table_vcp_value(dh, BRIGHTNESS, (value >> 8) as u8, value as u8) };
+    (rc, t.elapsed())
+}
+
+fn set_verify(on: bool) {
+    unsafe { ddca_enable_verify(on) };
+}
+
+fn valid_displays() -> Vec<Display> {
+    list(false).into_iter().filter(|d| d.dispno > 0).collect()
+}
+
+/// Reads every display's current brightness on its own open handle.
+fn originals(displays: &[Display]) -> Vec<u16> {
+    displays
+        .iter()
+        .map(|d| {
+            let dh = open(d).expect("open");
+            let (cur, _) = read(dh).expect("read original brightness");
+            close(d, dh);
+            println!("  original /dev/i2c-{}: {cur}", d.bus);
+            cur
+        })
+        .collect()
+}
+
+/// Restores every display's original brightness (verify on), retrying once.
+fn restore(displays: &[Display], orig: &[u16]) {
+    set_verify(true);
+    for (d, &v) in displays.iter().zip(orig) {
+        let Ok(dh) = open(d) else { continue };
+        let mut rc = write_one(dh, v).0;
+        if rc != 0 {
+            rc = write_one(dh, v).0;
+        }
+        let now = read(dh).map(|r| r.0);
+        println!("  restore /dev/i2c-{} to {v} -> {} (reads {:?})", d.bus, rc_name(rc), now);
+        close(d, dh);
+    }
+}
+
+/// `write <value>`: alternates each display between <value> and its original
+/// four times per mode; modes are sequential/parallel x verify on/off.
+fn write_cmd(value: u16) {
+    let displays = valid_displays();
+    let orig = originals(&displays);
+    let rounds = 4;
+
+    for verify in [true, false] {
+        // Sequential: both displays opened once in this thread.
+        set_verify(verify);
+        let handles: Vec<_> = displays.iter().map(|d| open(d).expect("open")).collect();
+        println!("sequential, verify {verify}:");
+        let t_all = Instant::now();
+        for round in 0..rounds {
+            for (i, (d, &dh)) in displays.iter().zip(&handles).enumerate() {
+                let v = if round % 2 == 0 { value } else { orig[i] };
+                let (rc, took) = write_one(dh, v);
+                println!("  /dev/i2c-{} <- {v}: {} in {}", d.bus, rc_name(rc), ms(took));
+            }
+        }
+        println!("  {} writes in {}", rounds * displays.len(), ms(t_all.elapsed()));
+
+        // Handle opened here, used from another thread.
+        let (d0, dh0) = (&displays[0], SendPtr(handles[0]));
+        let v0 = orig[0];
+        let r = std::thread::spawn(move || {
+            set_verify(verify);
+            write_one(dh0.get(), v0)
+        })
+        .join()
+        .unwrap();
+        println!(
+            "  handle opened in main thread, written from another: /dev/i2c-{} <- {v0}: {} in {}",
+            d0.bus,
+            rc_name(r.0),
+            ms(r.1)
+        );
+        for (d, dh) in displays.iter().zip(handles) {
+            close(d, dh);
+        }
+
+        // Parallel: one thread per display, each opens its own handle.
+        println!("parallel, verify {verify}:");
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(displays.len()));
+        let t_all = Instant::now();
+        let threads: Vec<_> = displays
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                let dref = SendPtr(d.dref);
+                let bus = d.bus;
+                let o = orig[i];
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    set_verify(verify);
+                    let mut dh: DDCA_Display_Handle = ptr::null_mut();
+                    let rc = unsafe { ddca_open_display2(dref.get(), false, &mut dh) };
+                    assert_eq!(rc, 0, "open in thread: {}", rc_name(rc));
+                    barrier.wait();
+                    let mut lines = Vec::new();
+                    for round in 0..rounds {
+                        let v = if round % 2 == 0 { value } else { o };
+                        let (rc, took) = write_one(dh, v);
+                        lines.push(format!(
+                            "  /dev/i2c-{bus} <- {v}: {} in {} (at {})",
+                            rc_name(rc),
+                            ms(took),
+                            ms(t_all.elapsed())
+                        ));
+                    }
+                    unsafe { ddca_close_display(dh) };
+                    lines
+                })
+            })
+            .collect();
+        for t in threads {
+            for l in t.join().unwrap() {
+                println!("{l}");
+            }
+        }
+        println!("  {} writes in {}", rounds * displays.len(), ms(t_all.elapsed()));
+    }
+    restore(&displays, &orig);
+}
+
+/// One-slot mailbox: the newest value replaces an unsent one.
+struct Mailbox {
+    slot: std::sync::Mutex<(Option<u16>, bool)>,
+    cv: std::sync::Condvar,
+}
+
+/// `drag <from> <to>`: a producer sends 40 values from <from> to <to> over
+/// 2 s; one thread per display writes the newest value whenever it is free.
+fn drag_cmd(from: u16, to: u16, verify: bool) {
+    use std::sync::Arc;
+    let displays = valid_displays();
+    let orig = originals(&displays);
+    let start = Instant::now();
+    let boxes: Vec<Arc<Mailbox>> = displays
+        .iter()
+        .map(|_| Arc::new(Mailbox { slot: std::sync::Mutex::new((None, false)), cv: std::sync::Condvar::new() }))
+        .collect();
+    let workers: Vec<_> = displays
+        .iter()
+        .zip(&boxes)
+        .map(|(d, mb)| {
+            let dref = SendPtr(d.dref);
+            let mb = mb.clone();
+            std::thread::spawn(move || {
+                set_verify(verify);
+                let mut dh: DDCA_Display_Handle = ptr::null_mut();
+                let rc = unsafe { ddca_open_display2(dref.get(), false, &mut dh) };
+                assert_eq!(rc, 0, "open in worker: {}", rc_name(rc));
+                let mut writes = Vec::new();
+                loop {
+                    let v = {
+                        let mut g = mb.slot.lock().unwrap();
+                        while g.0.is_none() && !g.1 {
+                            g = mb.cv.wait(g).unwrap();
+                        }
+                        match g.0.take() {
+                            Some(v) => v,
+                            None => break,
+                        }
+                    };
+                    let (rc, took) = write_one(dh, v);
+                    writes.push((v, rc, took, start.elapsed()));
+                }
+                unsafe { ddca_close_display(dh) };
+                writes
+            })
+        })
+        .collect();
+    let n = 40u16;
+    let mut last_sent = Duration::ZERO;
+    for k in 0..n {
+        let v = (i32::from(from) + (i32::from(to) - i32::from(from)) * i32::from(k + 1) / i32::from(n)) as u16;
+        for mb in &boxes {
+            mb.slot.lock().unwrap().0 = Some(v);
+            mb.cv.notify_one();
+        }
+        last_sent = start.elapsed();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    for mb in &boxes {
+        mb.slot.lock().unwrap().1 = true;
+        mb.cv.notify_one();
+    }
+    println!("drag {from} -> {to}, verify {verify}: 40 values, last sent at {}", ms(last_sent));
+    for (d, w) in displays.iter().zip(workers) {
+        let writes = w.join().unwrap();
+        let errors = writes.iter().filter(|w| w.1 != 0).count();
+        let last = writes.last().map(|w| w.3).unwrap_or_default();
+        let durs: Vec<f64> = writes.iter().map(|w| w.2.as_secs_f64() * 1000.0).collect();
+        let avg = durs.iter().sum::<f64>() / durs.len().max(1) as f64;
+        let max = durs.iter().cloned().fold(0.0, f64::max);
+        println!(
+            "  /dev/i2c-{}: {} writes, {errors} errors, write avg {avg:.1} ms max {max:.1} ms, last write ({:?}) done at {}, {} after the last value",
+            d.bus,
+            writes.len(),
+            writes.last().map(|w| w.0),
+            ms(last),
+            ms(last.saturating_sub(last_sent))
+        );
+        for (v, rc, took, at) in &writes {
+            if *rc != 0 {
+                println!("    {v}: {} in {} at {}", rc_name(*rc), ms(*took), ms(*at));
+            }
+        }
+    }
+    restore(&displays, &orig);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let no_config = args.iter().any(|a| a == "--no-config");
@@ -198,8 +429,10 @@ fn main() {
     init(no_config, quiet);
     match rest.as_slice() {
         ["detect"] => detect(),
+        ["write", v] => write_cmd(v.parse().expect("value")),
+        ["drag", a, b] => drag_cmd(a.parse().expect("from"), b.parse().expect("to"), !args.iter().any(|a| a == "--no-verify")),
         _ => {
-            eprintln!("usage: ddc-spike [--no-config] [--quiet] detect");
+            eprintln!("usage: ddc-spike [--no-config] [--quiet] detect | write <value> | drag [--no-verify] <from> <to>");
             std::process::exit(2);
         }
     }
