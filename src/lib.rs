@@ -2,5 +2,6 @@
 //! Plasma's own display settings, served to the widget over D-Bus.
 
 pub mod dbus;
+pub mod levels;
 pub mod log;
 pub mod state;
