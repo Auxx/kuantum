@@ -13,7 +13,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum
 use self::protocols::device::kde_output_device_mode_v2::{self, KdeOutputDeviceModeV2};
 use self::protocols::device::kde_output_device_registry_v2::{self, KdeOutputDeviceRegistryV2};
 use self::protocols::device::kde_output_device_v2::{self, KdeOutputDeviceV2};
-use super::{DeviceBatch, Plasma, PlasmaError, PlasmaScreen, screens_from_devices};
+use super::{DeviceBatch, OutputChange, Plasma, PlasmaError, PlasmaScreen, screens_from_devices};
 
 /// Client bindings generated from `protocols/`.
 #[allow(dead_code, non_camel_case_types, non_upper_case_globals, unused_imports, missing_docs, clippy::all)]
@@ -89,6 +89,13 @@ impl WaylandPlasma {
 impl Plasma for WaylandPlasma {
     fn screens(&self) -> watch::Receiver<Vec<PlasmaScreen>> {
         self.screens.clone()
+    }
+
+    fn apply(&self, _output: &str, _change: OutputChange) -> oneshot::Receiver<Result<(), PlasmaError>> {
+        // Task 2 sends changes to the Wayland thread.
+        let (tx, rx) = oneshot::channel();
+        let _ = tx.send(Err(PlasmaError::Refused(String::from("not supported yet"))));
+        rx
     }
 }
 

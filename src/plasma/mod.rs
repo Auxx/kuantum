@@ -8,7 +8,7 @@ pub mod wayland;
 
 use base64::Engine as _;
 use serde::Serialize;
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use crate::edid;
 
@@ -18,6 +18,12 @@ const CAP_HDR: u32 = 0x8;
 const CAP_BRIGHTNESS: u32 = 0x80;
 /// The protocol's `brightness` for full brightness.
 const BRIGHTNESS_MAX: u32 = 10_000;
+/// HDR peak brightness Kuantum accepts, nits: the HDR Calibration tool's
+/// range (AC-MON-007.2).
+pub const PEAK_NITS: std::ops::RangeInclusive<u32> = 100..=2000;
+/// The lowest HDR normal brightness Kuantum accepts, nits; the highest is
+/// the screen's peak (AC-MON-007.2).
+pub const NORMAL_NITS_MIN: u32 = 50;
 /// Output-name prefixes of built-in panels (REQ-MON-001).
 const PANEL_PREFIXES: [&str; 3] = ["eDP", "LVDS", "DSI"];
 
@@ -164,6 +170,55 @@ pub fn screens_from_devices<'a>(devices: impl IntoIterator<Item = &'a DeviceEven
     screens
 }
 
+/// One change to one screen's values in Plasma (REQ-MON-007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputChange {
+    /// Software brightness (the backlight on a panel), percent 0–100.
+    Brightness(u8),
+    /// HDR normal brightness, nits.
+    SdrBrightness(u32),
+    /// HDR peak brightness, nits; `None` clears the override.
+    PeakOverride(Option<u32>),
+    Hdr(bool),
+    /// Plasma's DDC/CI switch.
+    DdcCiAllowed(bool),
+}
+
+/// The protocol's `brightness` for a percent; above 100 counts as 100.
+pub fn brightness_to_protocol(percent: u8) -> u32 {
+    u32::from(percent.min(100)) * (BRIGHTNESS_MAX / 100)
+}
+
+/// Checks a change before it reaches Plasma, as KWin checks nothing
+/// (technical checks § 1): the output must be a screen, brightness is
+/// clamped to 0–100 and nits must be in their range (AC-MON-007.2). Returns
+/// the change to send.
+pub fn check_change(screens: &[PlasmaScreen], output: &str, change: OutputChange) -> Result<OutputChange, PlasmaError> {
+    let screen = screens
+        .iter()
+        .find(|screen| screen.output == output)
+        .ok_or_else(|| PlasmaError::Refused(format!("no screen {output}")))?;
+    match change {
+        OutputChange::Brightness(percent) => Ok(OutputChange::Brightness(percent.min(100))),
+        OutputChange::PeakOverride(Some(nits)) if !PEAK_NITS.contains(&nits) => Err(PlasmaError::Refused(format!(
+            "HDR peak brightness {nits} nits is outside {}–{}",
+            PEAK_NITS.start(),
+            PEAK_NITS.end()
+        ))),
+        OutputChange::SdrBrightness(nits) => {
+            let max = screen.peak_override_nits.or(screen.peak_nits).unwrap_or(*PEAK_NITS.end()).min(*PEAK_NITS.end());
+            if (NORMAL_NITS_MIN..=max).contains(&nits) {
+                Ok(change)
+            } else {
+                Err(PlasmaError::Refused(format!(
+                    "HDR normal brightness {nits} nits is outside {NORMAL_NITS_MIN}–{max}"
+                )))
+            }
+        }
+        _ => Ok(change),
+    }
+}
+
 /// Why Plasma can't be reached or refused a change.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlasmaError {
@@ -197,6 +252,11 @@ impl std::error::Error for PlasmaError {}
 pub trait Plasma: Send + Sync + 'static {
     /// The screens, sorted by output name; updated on every change.
     fn screens(&self) -> watch::Receiver<Vec<PlasmaScreen>>;
+
+    /// Changes one of a screen's values. The receiver resolves once Plasma
+    /// has applied the change (and the screens show it) or refused it;
+    /// changes to one output are applied in order.
+    fn apply(&self, output: &str, change: OutputChange) -> oneshot::Receiver<Result<(), PlasmaError>>;
 }
 
 /// Waits until the screens stop being followed: the connection to Plasma
@@ -382,6 +442,72 @@ mod tests {
         assert!(!gone.is_finished(), "a change is not the end");
         drop(fake);
         tokio::time::timeout(std::time::Duration::from_secs(1), gone).await.expect("gone in time").unwrap();
+    }
+
+    fn refused(reason: &str) -> Result<OutputChange, PlasmaError> {
+        Err(PlasmaError::Refused(reason.to_owned()))
+    }
+
+    #[test]
+    fn check_unknown_output() {
+        let screens = [PlasmaScreen::test("DP-2")];
+        assert_eq!(check_change(&screens, "HDMI-9", OutputChange::Hdr(true)), refused("no screen HDMI-9"));
+    }
+
+    #[test]
+    fn check_clamps_brightness() {
+        let screens = [PlasmaScreen::test("DP-2")];
+        assert_eq!(check_change(&screens, "DP-2", OutputChange::Brightness(150)), Ok(OutputChange::Brightness(100)));
+        assert_eq!(check_change(&screens, "DP-2", OutputChange::Brightness(0)), Ok(OutputChange::Brightness(0)));
+    }
+
+    #[test]
+    fn ac_mon_007_2_peak_range() {
+        let screens = [PlasmaScreen::test("DP-2")];
+        let peak = |nits| check_change(&screens, "DP-2", OutputChange::PeakOverride(Some(nits)));
+        assert_eq!(peak(100), Ok(OutputChange::PeakOverride(Some(100))));
+        assert_eq!(peak(2000), Ok(OutputChange::PeakOverride(Some(2000))));
+        assert_eq!(peak(99), refused("HDR peak brightness 99 nits is outside 100–2000"));
+        assert_eq!(peak(2001), refused("HDR peak brightness 2001 nits is outside 100–2000"));
+        assert_eq!(peak(0), refused("HDR peak brightness 0 nits is outside 100–2000"));
+        assert_eq!(
+            check_change(&screens, "DP-2", OutputChange::PeakOverride(None)),
+            Ok(OutputChange::PeakOverride(None))
+        );
+    }
+
+    #[test]
+    fn ac_mon_007_2_normal_range_up_to_peak() {
+        let normal = |screen: PlasmaScreen, nits| check_change(&[screen], "DP-2", OutputChange::SdrBrightness(nits));
+        let dp2 = PlasmaScreen::test("DP-2");
+        assert_eq!(normal(dp2.clone(), 50), Ok(OutputChange::SdrBrightness(50)));
+        assert_eq!(normal(dp2.clone(), 49), refused("HDR normal brightness 49 nits is outside 50–1405"));
+        // The override first.
+        let overridden = PlasmaScreen { peak_override_nits: Some(600), ..dp2.clone() };
+        assert_eq!(normal(overridden.clone(), 600), Ok(OutputChange::SdrBrightness(600)));
+        assert_eq!(normal(overridden, 601), refused("HDR normal brightness 601 nits is outside 50–600"));
+        // Else the reported peak, never above 2000.
+        let reported = PlasmaScreen { peak_override_nits: None, peak_nits: Some(4000), ..dp2.clone() };
+        assert_eq!(normal(reported.clone(), 2000), Ok(OutputChange::SdrBrightness(2000)));
+        assert_eq!(normal(reported, 2001), refused("HDR normal brightness 2001 nits is outside 50–2000"));
+        let unknown = PlasmaScreen { peak_override_nits: None, peak_nits: None, ..dp2 };
+        assert_eq!(normal(unknown, 2000), Ok(OutputChange::SdrBrightness(2000)));
+    }
+
+    #[test]
+    fn other_changes_pass() {
+        let screens = [PlasmaScreen::test("DP-2")];
+        for change in [OutputChange::Hdr(false), OutputChange::DdcCiAllowed(false)] {
+            assert_eq!(check_change(&screens, "DP-2", change), Ok(change));
+        }
+    }
+
+    #[test]
+    fn brightness_to_protocol_unit() {
+        assert_eq!(brightness_to_protocol(0), 0);
+        assert_eq!(brightness_to_protocol(40), 4_000);
+        assert_eq!(brightness_to_protocol(100), BRIGHTNESS_MAX);
+        assert_eq!(brightness_to_protocol(200), BRIGHTNESS_MAX);
     }
 
     #[test]
