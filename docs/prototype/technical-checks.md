@@ -362,7 +362,7 @@ and Plasma lists only `DP-2` (`kscreen-doctor -o`).
 - **A handle kept open while its monitor goes to standby** (`spike soak 60`
   writes the current brightness to both displays every 0.5 s, verify off):
   - writes to `/dev/i2c-9` returned **`DDCRC_DISCONNECTED` after 306–342 ms**
-    each, for as long as the monitor was off (32 writes, about 27 s);
+    each, for as long as the monitor was off (30 writes over about 26 s);
   - writes to `/dev/i2c-8` were unaffected (71–86 ms, no errors);
   - when the monitor came back, the **same handle worked again** at once
     (first write 128 ms, then 122 ms); no reopen or redetect was needed.
