@@ -4,6 +4,7 @@
 //!   ddc-spike [--no-config] [--quiet] detect
 //!   ddc-spike [--no-config] [--quiet] write <value>
 //!   ddc-spike [--no-config] [--quiet] drag [--no-verify] <from> <to>
+//!   ddc-spike [--no-config] [--quiet] soak <seconds>
 //!
 //! `--no-config` passes DDCA_INIT_OPTIONS_DISABLE_CONFIG_FILE, `--quiet`
 //! passes DDCA_SYSLOG_NEVER (otherwise DDCA_SYSLOG_NOT_SET, the library's
@@ -420,6 +421,31 @@ fn drag_cmd(from: u16, to: u16, verify: bool) {
     restore(&displays, &orig);
 }
 
+/// `soak <seconds>`: opens every display once, then every 500 ms writes its
+/// original brightness back (no visible change, verify off) and logs each
+/// result, so a monitor can be put in standby while its handle is open.
+fn soak_cmd(seconds: u64) {
+    let displays = valid_displays();
+    let orig = originals(&displays);
+    set_verify(false);
+    let handles: Vec<_> = displays.iter().map(|d| open(d).expect("open")).collect();
+    let start = Instant::now();
+    while start.elapsed() < Duration::from_secs(seconds) {
+        for ((d, &dh), &v) in displays.iter().zip(&handles).zip(&orig) {
+            let (rc, took) = write_one(dh, v);
+            println!("  {:>8} /dev/i2c-{} <- {v}: {} in {}", ms(start.elapsed()), d.bus, rc_name(rc), ms(took));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    for (d, dh) in displays.iter().zip(handles) {
+        close(d, dh);
+    }
+    let t = Instant::now();
+    let rc = unsafe { ddca_redetect_displays() };
+    println!("ddca_redetect_displays -> {} in {}", rc_name(rc), ms(t.elapsed()));
+    list(true);
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let no_config = args.iter().any(|a| a == "--no-config");
@@ -429,10 +455,11 @@ fn main() {
     init(no_config, quiet);
     match rest.as_slice() {
         ["detect"] => detect(),
+        ["soak", n] => soak_cmd(n.parse().expect("seconds")),
         ["write", v] => write_cmd(v.parse().expect("value")),
         ["drag", a, b] => drag_cmd(a.parse().expect("from"), b.parse().expect("to"), !args.iter().any(|a| a == "--no-verify")),
         _ => {
-            eprintln!("usage: ddc-spike [--no-config] [--quiet] detect | write <value> | drag [--no-verify] <from> <to>");
+            eprintln!("usage: ddc-spike [--no-config] [--quiet] detect | write <value> | drag [--no-verify] <from> <to> | soak <seconds>");
             std::process::exit(2);
         }
     }
