@@ -4,6 +4,7 @@
 //! REQ-MON-004).
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -97,6 +98,70 @@ impl Settings {
         };
         Ok((settings, warnings))
     }
+}
+
+/// The settings file's name inside [`config_dir`].
+pub const FILE_NAME: &str = "config.toml";
+
+/// The folder of the settings file: `KUANTUM_CONFIG_DIR` if set, else
+/// `$XDG_CONFIG_HOME/kuantum`, else `$HOME/.config/kuantum`.
+pub fn config_dir() -> PathBuf {
+    let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    if let Some(dir) = var("KUANTUM_CONFIG_DIR") {
+        return dir;
+    }
+    let config_home = var("XDG_CONFIG_HOME")
+        .filter(|dir| dir.is_absolute())
+        .unwrap_or_else(|| var("HOME").unwrap_or_default().join(".config"));
+    config_home.join("kuantum")
+}
+
+/// The settings in `dir`. A missing file gives the defaults; a file that
+/// can't be read or parsed is renamed to `config.toml.broken` and gives the
+/// defaults (NF-3.3). Logs its warnings.
+pub fn load(dir: &Path) -> Settings {
+    let path = dir.join(FILE_NAME);
+    let problem = match std::fs::read_to_string(&path) {
+        Ok(text) => match Settings::from_toml(&text) {
+            Ok((settings, warnings)) => {
+                for warning in warnings {
+                    tracing::warn!("{}: {warning}", path.display());
+                }
+                return settings;
+            }
+            Err(e) => e.to_string(),
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Settings::default(),
+        Err(e) => e.to_string(),
+    };
+    let broken = dir.join(format!("{FILE_NAME}.broken"));
+    match std::fs::rename(&path, &broken) {
+        Ok(()) => tracing::warn!(
+            "{} can't be read, moved to {} and using defaults: {problem}",
+            path.display(),
+            broken.display()
+        ),
+        Err(e) => tracing::warn!(
+            "{} can't be read, using defaults: {problem}; moving it to {} failed: {e}",
+            path.display(),
+            broken.display()
+        ),
+    }
+    Settings::default()
+}
+
+/// Writes the settings to `dir`, creating it if needed, through a
+/// temporary file renamed over `config.toml` (NF-3.4).
+pub fn save(dir: &Path, settings: &Settings) -> std::io::Result<()> {
+    use std::io::Write;
+
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!("{FILE_NAME}.tmp"));
+    let mut file = std::fs::File::create(&tmp)?;
+    file.write_all(settings.to_toml().as_bytes())?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(&tmp, dir.join(FILE_NAME))
 }
 
 /// `config.toml` as written on disk. Unknown keys are ignored, so a file
@@ -290,5 +355,131 @@ mod tests {
                 pairing: Some(PairingMemory::Display { bus: 8, edid_hash: "abc".to_string(), by_user: false }),
             }
         );
+    }
+
+    fn read(dir: &Path, name: &str) -> Option<String> {
+        std::fs::read_to_string(dir.join(name)).ok()
+    }
+
+    #[test]
+    fn missing_file_is_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(load(dir.path()), Settings::default());
+        assert_eq!(read(dir.path(), "config.toml.broken"), None);
+    }
+
+    #[test]
+    fn ac_nf_3_3_broken_file_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml.broken"), "older").unwrap();
+        std::fs::write(dir.path().join("config.toml"), "difference_mode = [").unwrap();
+        assert_eq!(load(dir.path()), Settings::default());
+        assert_eq!(read(dir.path(), "config.toml.broken").as_deref(), Some("difference_mode = ["));
+        assert_eq!(read(dir.path(), "config.toml"), None);
+    }
+
+    #[test]
+    fn ac_nf_3_3_file_not_utf8_is_set_aside() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("config.toml"), [0xff, 0xfe, 0x00]).unwrap();
+        assert_eq!(load(dir.path()), Settings::default());
+        assert!(dir.path().join("config.toml.broken").exists());
+        assert!(!dir.path().join("config.toml").exists());
+    }
+
+    #[test]
+    fn invalid_range_falls_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let text = "[screens.DP-2]\nname = \"Left\"\nmin = 80\nmax = 10\n\n[screens.DP-3]\nmin = 300\nmax = 20\n";
+        std::fs::write(dir.path().join("config.toml"), text).unwrap();
+        let settings = load(dir.path());
+        assert_eq!(settings.screens["DP-2"].name.as_deref(), Some("Left"));
+        assert_eq!(settings.screens["DP-2"].range, Range::DEFAULT);
+        assert_eq!(settings.screens["DP-3"].range, Range::DEFAULT);
+        assert!(dir.path().join("config.toml").exists(), "a bad range is not a broken file");
+        let (_, warnings) = Settings::from_toml(text).unwrap();
+        assert_eq!(warnings.len(), 2, "{warnings:?}");
+        assert!(warnings[0].contains("DP-2"), "{warnings:?}");
+    }
+
+    #[test]
+    fn ac_nf_3_4_save_then_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut settings = Settings { difference_mode: DifferenceMode::MatchDimmest, ..Settings::default() };
+        settings.screens.insert(
+            "DP-2".to_string(),
+            ScreenSettings {
+                name: Some("Left".to_string()),
+                range: range(5, 95),
+                pairing: Some(PairingMemory::NoDisplay),
+            },
+        );
+        save(dir.path(), &settings).unwrap();
+        assert_eq!(load(dir.path()), settings);
+        settings.own_keys = false;
+        save(dir.path(), &settings).unwrap();
+        assert_eq!(load(dir.path()), settings, "a second save replaces the file");
+    }
+
+    #[test]
+    fn save_creates_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("a/b/kuantum");
+        save(&nested, &Settings::default()).unwrap();
+        assert!(nested.join("config.toml").exists());
+    }
+
+    #[test]
+    fn save_leaves_no_tmp_file() {
+        let dir = tempfile::tempdir().unwrap();
+        save(dir.path(), &Settings::default()).unwrap();
+        let names: Vec<_> =
+            std::fs::read_dir(dir.path()).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert_eq!(names, vec!["config.toml".to_string()]);
+    }
+
+    /// Environment variables are process-wide: tests that set them take
+    /// this lock.
+    static ENV: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    fn with_env(vars: &[(&str, Option<&str>)], check: impl FnOnce()) {
+        let _guard = ENV.lock().unwrap_or_else(|e| e.into_inner());
+        let old: Vec<_> = vars.iter().map(|(k, _)| (*k, std::env::var_os(k))).collect();
+        for (k, v) in vars {
+            // SAFETY: every test that touches the environment holds `ENV`.
+            unsafe {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+        check();
+        for (k, v) in old {
+            // SAFETY: as above.
+            unsafe {
+                match v {
+                    Some(v) => std::env::set_var(k, v),
+                    None => std::env::remove_var(k),
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn config_dir_honours_env() {
+        let all = |kuantum, xdg, home| [("KUANTUM_CONFIG_DIR", kuantum), ("XDG_CONFIG_HOME", xdg), ("HOME", home)];
+        with_env(&all(Some("/t/k"), Some("/t/x"), Some("/t/h")), || {
+            assert_eq!(config_dir(), PathBuf::from("/t/k"));
+        });
+        with_env(&all(None, Some("/t/x"), Some("/t/h")), || {
+            assert_eq!(config_dir(), PathBuf::from("/t/x/kuantum"));
+        });
+        with_env(&all(None, None, Some("/t/h")), || {
+            assert_eq!(config_dir(), PathBuf::from("/t/h/.config/kuantum"));
+        });
+        with_env(&all(Some(""), Some(""), Some("/t/h")), || {
+            assert_eq!(config_dir(), PathBuf::from("/t/h/.config/kuantum"), "empty means unset");
+        });
     }
 }
