@@ -1,6 +1,8 @@
 use std::io::Write as _;
 use std::process::ExitCode;
 
+use kuantum::ddc::libddcutil::LibDdcutil;
+use kuantum::ddc::{DdcBackend, DdcDisplay};
 use kuantum::plasma::wayland::WaylandPlasma;
 use kuantum::plasma::{OutputChange, Plasma, PlasmaError, PlasmaScreen};
 use kuantum::{dbus, log, plasma, state};
@@ -15,9 +17,11 @@ async fn main() -> ExitCode {
     match args.first().map(String::as_str) {
         Some("--screens") => return print_screens().await,
         Some("--apply") => return apply(&args[1..]).await,
+        Some("--displays") => return print_displays().await,
         _ => {}
     }
     tracing::info!("Kuantum {} starting", env!("CARGO_PKG_VERSION"));
+    tracing::info!("libddcutil {}", LibDdcutil::get().version());
 
     // Caught from the start, so a stop during startup still exits cleanly.
     let (mut term, mut int) = match stop_signals() {
@@ -82,17 +86,35 @@ async fn print_screens() -> ExitCode {
         }
     };
     let screens: Vec<PlasmaScreen> = plasma.screens().borrow().clone();
-    let json = match serde_json::to_string_pretty(&screens) {
+    print_json(&screens, "screens")
+}
+
+/// `kuantum --displays`: detects the DDC/CI displays and prints them as
+/// JSON on stdout, for checks by hand.
+async fn print_displays() -> ExitCode {
+    let displays: Vec<DdcDisplay> = match tokio::task::spawn_blocking(|| LibDdcutil::get().detect()).await {
+        Ok(displays) => displays,
+        Err(err) => {
+            tracing::error!("detection failed: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    print_json(&displays, "displays")
+}
+
+/// Prints `value` as pretty JSON on stdout.
+fn print_json(value: &impl serde::Serialize, what: &str) -> ExitCode {
+    let json = match serde_json::to_string_pretty(value) {
         Ok(json) => json,
         Err(err) => {
-            tracing::error!("cannot write the screens as JSON: {err}");
+            tracing::error!("cannot write the {what} as JSON: {err}");
             return ExitCode::FAILURE;
         }
     };
     match writeln!(std::io::stdout(), "{json}") {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            tracing::error!("cannot write the screens: {err}");
+            tracing::error!("cannot write the {what}: {err}");
             ExitCode::FAILURE
         }
     }

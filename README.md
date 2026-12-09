@@ -42,6 +42,32 @@ journalctl --user -t kuantum
 Only one copy runs at a time: a second one logs "Kuantum is already
 running" and exits.
 
+## Monitor permissions
+
+The service talks to monitors over DDC/CI through `/dev/i2c-*`, so the
+user needs read and write access to those devices. The `ddcutil` package
+ships a udev rule that grants it to the user logged in at the screen
+(`/usr/lib/udev/rules.d/60-ddcutil-i2c.rules`). If it is missing:
+
+```sh
+sudo dnf install ddcutil
+```
+
+then log out and back in (or reboot). To check access:
+
+```sh
+ls -l /dev/i2c-*      # a "+" after the permissions means an ACL is set
+getfacl /dev/i2c-8    # should list "user:<you>:rw-"
+```
+
+The service logs "see README, Monitor permissions" when it can't open a
+display for lack of permission; those screens fall back to software
+brightness. To see what the service finds, run:
+
+```sh
+cargo run -- --displays
+```
+
 ## Checks
 
 The PR checks run these on every pull request and every push to `master`.
