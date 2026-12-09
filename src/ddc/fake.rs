@@ -43,6 +43,9 @@ struct State {
     displays: Vec<FakeDisplay>,
     /// `(bus, value)` of every write that reached a display, in order.
     writes: Vec<(u32, u16)>,
+    /// Counts detections: as with libddcutil, a handle from an earlier one
+    /// refuses calls.
+    generation: u64,
 }
 
 /// libddcutil with displays set by hand. Clones share the displays.
@@ -98,7 +101,8 @@ fn gone(bus: u32) -> DdcError {
 
 impl DdcBackend for FakeDdc {
     fn detect(&self) -> Vec<DdcDisplay> {
-        let state = self.state.lock().unwrap();
+        let mut state = self.state.lock().unwrap();
+        state.generation += 1;
         state
             .displays
             .iter()
@@ -118,7 +122,10 @@ impl DdcBackend for FakeDdc {
 
     fn open(&self, bus: u32) -> Result<Box<dyn DdcHandle>, DdcError> {
         match self.with_display(bus, |display| display.usable) {
-            Some(true) => Ok(Box::new(FakeHandle { fake: self.clone(), bus })),
+            Some(true) => {
+                let generation = self.state.lock().unwrap().generation;
+                Ok(Box::new(FakeHandle { fake: self.clone(), bus, generation }))
+            }
             Some(false) => Err(DdcError::Other(format!("/dev/i2c-{bus} has no DDC/CI"))),
             None => Err(gone(bus)),
         }
@@ -128,17 +135,32 @@ impl DdcBackend for FakeDdc {
 struct FakeHandle {
     fake: FakeDdc,
     bus: u32,
+    /// The detection it was opened after.
+    generation: u64,
+}
+
+impl FakeHandle {
+    fn check_fresh(&self, state: &State) -> Result<(), DdcError> {
+        if state.generation == self.generation {
+            Ok(())
+        } else {
+            Err(DdcError::NoReply(format!("/dev/i2c-{}: displays were detected again", self.bus)))
+        }
+    }
 }
 
 impl DdcHandle for FakeHandle {
     fn read_brightness(&mut self) -> Result<(u16, u16), DdcError> {
+        self.check_fresh(&self.fake.state.lock().unwrap())?;
         self.fake.with_display(self.bus, |display| (display.brightness, display.max_brightness)).ok_or(gone(self.bus))
     }
 
     fn write_brightness(&mut self, value: u16) -> Result<(), DdcError> {
+        self.check_fresh(&self.fake.state.lock().unwrap())?;
         let delay = self.fake.with_display(self.bus, |display| display.write_delay).ok_or(gone(self.bus))?;
         std::thread::sleep(delay);
         let mut state = self.fake.state.lock().unwrap();
+        self.check_fresh(&state)?;
         let display = state.displays.iter_mut().find(|display| display.bus == self.bus).ok_or(gone(self.bus))?;
         if display.fail_writes > 0 {
             display.fail_writes -= 1;
@@ -219,6 +241,18 @@ mod tests {
         let fake = FakeDdc::new(vec![FakeDisplay { usable: false, ..FakeDisplay::new(8) }]);
         assert!(fake.open(8).is_err());
         assert!(fake.open(5).is_err());
+    }
+
+    #[test]
+    fn fake_detect_makes_handles_stale() {
+        let fake = two_displays();
+        let mut handle = fake.open(8).unwrap();
+        fake.detect();
+        assert!(matches!(handle.write_brightness(30), Err(DdcError::NoReply(_))));
+        assert!(matches!(handle.read_brightness(), Err(DdcError::NoReply(_))));
+        assert!(fake.writes(8).is_empty());
+        fake.open(8).unwrap().write_brightness(30).unwrap();
+        assert_eq!(fake.writes(8), [30]);
     }
 
     #[test]

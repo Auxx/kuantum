@@ -32,6 +32,8 @@ pub const DDCRC_INVALID_OPERATION: DDCA_Status = -(RCRANGE_DDC_START + 14);
 pub const DDCRC_UNIMPLEMENTED: DDCA_Status = -(RCRANGE_DDC_START + 15);
 pub const DDCRC_UNINITIALIZED: DDCA_Status = -(RCRANGE_DDC_START + 16);
 pub const DDCRC_INTERNAL_ERROR: DDCA_Status = -(RCRANGE_DDC_START + 21);
+/// The display is open in another thread (without `wait`).
+pub const DDCRC_LOCKED: DDCA_Status = -(RCRANGE_DDC_START + 25);
 pub const DDCRC_ALREADY_OPEN: DDCA_Status = -(RCRANGE_DDC_START + 26);
 pub const DDCRC_CONFIG_ERROR: DDCA_Status = -(RCRANGE_DDC_START + 28);
 pub const DDCRC_QUIESCED: DDCA_Status = -(RCRANGE_DDC_START + 32);

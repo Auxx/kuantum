@@ -61,14 +61,16 @@ impl std::error::Error for DdcError {}
 
 /// Finds and opens DDC/CI displays. Blocking: see the module's note.
 pub trait DdcBackend: Send + Sync + 'static {
-    /// Detects the displays, again on every call after the first. Every
-    /// handle must be closed (dropped) before calling it.
+    /// Detects the displays, again on every call after the first. Handles
+    /// from before refuse every call (`NoReply`): open new ones.
     fn detect(&self) -> Vec<DdcDisplay>;
-    /// Opens the display on `/dev/i2c-<bus>` from the last detection.
+    /// A handle to the display on `/dev/i2c-<bus>` from the last
+    /// detection; fails for a display that wasn't usable there.
     fn open(&self, bus: u32) -> Result<Box<dyn DdcHandle>, DdcError>;
 }
 
-/// An open display. Closed when dropped. Blocking: see the module's note.
+/// A display to read and write, from any thread; several handles to one
+/// display take turns. Blocking: see the module's note.
 pub trait DdcHandle: Send + 'static {
     /// The brightness as `(current, max)`.
     fn read_brightness(&mut self) -> Result<(u16, u16), DdcError>;

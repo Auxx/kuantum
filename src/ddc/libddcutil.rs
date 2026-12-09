@@ -34,16 +34,23 @@ pub struct LibDdcutil {
 struct Detected {
     /// `Some` once `ddca_init2` ran: whether it succeeded.
     init: Option<Result<(), String>>,
-    /// `(bus, dref)` from the last detection; valid until the next one.
-    refs: Vec<(u32, DisplayRef)>,
+    /// The displays of the last detection; their refs are valid until the
+    /// next one.
+    refs: Vec<Known>,
+}
+
+struct Known {
+    bus: u32,
+    dref: DisplayRef,
+    usable: bool,
 }
 
 struct DisplayRef(DDCA_Display_Ref);
 
 // SAFETY: a display ref is an opaque pointer libddcutil owns, valid until
-// the next redetect; libddcutil accepts it from any thread (report § 2:
-// "a handle opened in one thread, written from another" works), and every
-// use goes through `LibDdcutil::detected`'s lock.
+// the next redetect, and libddcutil accepts it from any thread. It is used
+// only while `LibDdcutil::detected` is locked, or `generation` is read
+// locked and still the one it came from, so never across a redetect.
 unsafe impl Send for DisplayRef {}
 
 static INSTANCE: OnceLock<Arc<LibDdcutil>> = OnceLock::new();
@@ -126,8 +133,9 @@ impl LibDdcutil {
                 continue;
             }
             let Ok(bus) = u32::try_from(info.path.path) else { continue };
-            displays.push(Self::describe(bus, info));
-            detected.refs.push((bus, DisplayRef(info.dref)));
+            let display = Self::describe(bus, info);
+            detected.refs.push(Known { bus, dref: DisplayRef(info.dref), usable: display.usable });
+            displays.push(display);
         }
         // SAFETY: allocated by `ddca_get_display_info_list2`, freed once;
         // `infos` isn't used after this.
@@ -200,17 +208,23 @@ impl DdcBackend for LibDdcutil {
 
     fn open(&self, bus: u32) -> Result<Box<dyn DdcHandle>, DdcError> {
         let detected = self.detected.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let Some((_, dref)) = detected.refs.iter().find(|(b, _)| *b == bus) else {
+        let Some(known) = detected.refs.iter().find(|known| known.bus == bus) else {
             return Err(DdcError::NoReply(format!("no display on /dev/i2c-{bus}")));
         };
+        // Its reads would only retry for seconds (see `describe`).
+        if !known.usable {
+            return Err(DdcError::Other(format!("/dev/i2c-{bus} wasn't usable at detection")));
+        }
         let generation = *self.generation.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let raw = open_ref(bus, dref.0)?;
-        Ok(Box::new(Handle { lib: LibDdcutil::get(), generation, raw }))
+        Ok(Box::new(Handle { lib: LibDdcutil::get(), generation, bus, dref: DisplayRef(known.dref.0) }))
     }
 }
 
 /// A display handle as libddcutil gives it, valid until it is closed or
-/// the next redetect.
+/// the next redetect. libddcutil locks the display to the thread that
+/// opened it until that thread closes it (closing from another thread
+/// frees the handle but keeps the lock), so a `Raw` is opened and closed
+/// on one thread, within one call.
 struct Raw {
     bus: u32,
     dh: DDCA_Display_Handle,
@@ -219,8 +233,10 @@ struct Raw {
 fn open_ref(bus: u32, dref: DDCA_Display_Ref) -> Result<Raw, DdcError> {
     let mut dh: DDCA_Display_Handle = ptr::null_mut();
     // SAFETY: `dref` comes from the current detection (callers hold the
-    // `detected` lock); `dh` is a valid out pointer.
-    let status = unsafe { ffi::ddca_open_display2(dref, false, &mut dh) };
+    // `detected` lock, or `generation`'s read lock unchanged since the
+    // ref was taken); `dh` is a valid out pointer. `wait`: a call on the
+    // same display from another thread is waited for.
+    let status = unsafe { ffi::ddca_open_display2(dref, true, &mut dh) };
     check(status).map_err(|err| err.on_bus(bus))?;
     Ok(Raw { bus, dh })
 }
@@ -259,47 +275,40 @@ impl Raw {
     }
 }
 
-/// An open display, closed on drop. After a redetect it refuses every
-/// call, and its drop closes nothing: libddcutil has closed it already.
+/// A display from the last detection. Each call opens it, does its work
+/// and closes it again, on the calling thread (see `Raw`); opening and
+/// closing take under 0.1 ms. After a redetect it refuses every call.
 struct Handle {
     lib: Arc<LibDdcutil>,
-    /// The detection it was opened in.
+    /// The detection `dref` comes from.
     generation: u64,
-    raw: Raw,
+    bus: u32,
+    dref: DisplayRef,
 }
 
-// SAFETY: libddcutil accepts a handle from a thread other than the one that
-// opened it (report § 2), and `Handle` is never shared, only moved; calls
-// on it hold `generation`'s read lock, so none overlaps a redetect.
-unsafe impl Send for Handle {}
-
 impl Handle {
-    /// Runs `f` on the raw handle unless a redetect closed it.
-    fn fresh<T>(&self, f: impl FnOnce(&Raw) -> Result<T, DdcError>) -> Result<T, DdcError> {
+    /// Opens the display, runs `f` and closes it, unless a redetect freed
+    /// `dref`.
+    fn call<T>(&self, f: impl FnOnce(&Raw) -> Result<T, DdcError>) -> Result<T, DdcError> {
+        // Held through the call, so no redetect frees `dref` meanwhile.
         let generation = self.lib.generation.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         if *generation != self.generation {
-            return Err(DdcError::NoReply(format!("/dev/i2c-{}: displays were detected again", self.raw.bus)));
+            return Err(DdcError::NoReply(format!("/dev/i2c-{}: displays were detected again", self.bus)));
         }
-        f(&self.raw)
+        let raw = open_ref(self.bus, self.dref.0)?;
+        let result = f(&raw);
+        raw.close();
+        result
     }
 }
 
 impl DdcHandle for Handle {
     fn read_brightness(&mut self) -> Result<(u16, u16), DdcError> {
-        self.fresh(Raw::read)
+        self.call(Raw::read)
     }
 
     fn write_brightness(&mut self, value: u16) -> Result<(), DdcError> {
-        self.fresh(|raw| raw.write(value))
-    }
-}
-
-impl Drop for Handle {
-    fn drop(&mut self) {
-        let generation = self.lib.generation.read().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if *generation == self.generation {
-            Raw { bus: self.raw.bus, dh: self.raw.dh }.close();
-        }
+        self.call(|raw| raw.write(value))
     }
 }
 
@@ -392,6 +401,7 @@ fn error_for(status: DDCA_Status, reason: String) -> DdcError {
         | ffi::DDCRC_UNINITIALIZED
         | ffi::DDCRC_INTERNAL_ERROR
         | ffi::DDCRC_ALREADY_OPEN
+        | ffi::DDCRC_LOCKED
         | ffi::DDCRC_CONFIG_ERROR
         | ffi::DDCRC_QUIESCED => DdcError::Other(reason),
         _ => DdcError::NoReply(reason),
@@ -467,9 +477,28 @@ mod tests {
         // A generation the instance never reaches: as if detect ran after
         // the open. The null handle is never passed to libddcutil.
         let mut handle =
-            Handle { lib: LibDdcutil::get(), generation: u64::MAX, raw: Raw { bus: 8, dh: ptr::null_mut() } };
+            Handle { lib: LibDdcutil::get(), generation: u64::MAX, bus: 8, dref: DisplayRef(ptr::null_mut()) };
         assert!(matches!(handle.read_brightness(), Err(DdcError::NoReply(_))));
         assert!(matches!(handle.write_brightness(50), Err(DdcError::NoReply(_))));
+    }
+
+    #[test]
+    fn unusable_display_is_not_opened() {
+        // The null ref is never passed to libddcutil.
+        let lib = LibDdcutil {
+            detected: Mutex::new(Detected {
+                init: Some(Ok(())),
+                refs: vec![Known { bus: 8, dref: DisplayRef(ptr::null_mut()), usable: false }],
+            }),
+            generation: RwLock::new(0),
+        };
+        assert!(matches!(lib.open(8), Err(DdcError::Other(_))));
+        assert!(matches!(lib.open(9), Err(DdcError::NoReply(_))));
+    }
+
+    #[test]
+    fn locked_is_other() {
+        assert!(matches!(error_for(ffi::DDCRC_LOCKED, String::new()), DdcError::Other(_)));
     }
 
     #[test]
