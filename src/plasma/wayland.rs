@@ -211,7 +211,6 @@ fn run(mut queue: EventQueue<State>, mut state: State, mut commands: mpsc::Unbou
     }
     commands.close();
     let mut waiters = state.requests.drain();
-    waiters.extend(state.in_flight.drain(..).flat_map(|flight| flight.waiters));
     while let Ok(command) = commands.try_recv() {
         waiters.push(command.reply);
     }
@@ -278,11 +277,10 @@ struct Device {
     modes: Vec<KdeOutputDeviceModeV2>,
 }
 
-/// One change Plasma is applying.
+/// One change Plasma is applying; its waiters are in [`State::requests`].
 struct InFlight {
     output: String,
     config: KdeOutputConfigurationV2,
-    waiters: Vec<Reply>,
     /// From `failure_reason`, before `failed`.
     reason: Option<String>,
 }
@@ -294,9 +292,9 @@ struct State {
     /// Set once the first list is complete.
     tx: Option<watch::Sender<Vec<PlasmaScreen>>>,
     management: Option<KdeOutputManagementV2>,
-    /// Changes waiting for their output's change in flight.
+    /// The changes, in flight and waiting.
     requests: Queue<Reply>,
-    /// At most one per output.
+    /// The configurations Plasma hasn't answered yet.
     in_flight: Vec<InFlight>,
 }
 
@@ -318,19 +316,16 @@ impl State {
     /// refused before reaching Plasma resolves at once, and the next one
     /// is tried.
     fn start(&mut self, output: &str, qh: &QueueHandle<State>) {
-        if self.in_flight.iter().any(|flight| flight.output == output) {
-            return;
-        }
-        while let Some((change, waiters)) = self.requests.pop(output) {
+        while let Some(change) = self.requests.start(output) {
             match self.send(output, change, qh) {
                 Ok(config) => {
                     tracing::debug!("applying {change:?} to {output}");
-                    self.in_flight.push(InFlight { output: output.to_owned(), config, waiters, reason: None });
+                    self.in_flight.push(InFlight { output: output.to_owned(), config, reason: None });
                     return;
                 }
                 Err(err) => {
                     tracing::warn!("{change:?} for {output}: {err}");
-                    for waiter in waiters {
+                    for waiter in self.requests.finish(output) {
                         let _ = waiter.send(Err(err.clone()));
                     }
                 }
@@ -387,7 +382,7 @@ impl State {
             tracing::warn!("Plasma refused a change to {}: {reason}", flight.output);
             PlasmaError::Refused(reason)
         });
-        for waiter in flight.waiters {
+        for waiter in self.requests.finish(&flight.output) {
             let _ = waiter.send(result.clone());
         }
         self.start(&flight.output, qh);
