@@ -124,7 +124,9 @@ the owner's monitors, technical checks § 1 and § 2). _(My call.)_
   display (NF-2.3).
 - **AC-MON-003.8** Every pairing, chosen or made by the rules, is remembered
   in the settings, keyed by the screen's output name, until a later pairing
-  for that screen replaces it. It is used whenever both the screen and the
+  for that screen replaces it; a pairing the user chose is replaced only by
+  another choice of the user's, not by the rules (owner decision,
+  2026-12-09). It is used whenever both the screen and the
   display (by I²C bus and EDID) are found, whether the display answers
   DDC/CI or not; while either is missing (a monitor in standby, which
   disconnects it) it is kept but not used. So a pairing that was right, or
