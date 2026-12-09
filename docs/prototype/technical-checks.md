@@ -583,14 +583,14 @@ manual):
 **The Configure window** (right-click → Configure, manual) listed the
 pages **Test** (the widget's own, from `contents/config/config.qml`),
 **Keyboard Shortcuts** and **About**; Plasma adds the last two to every
-widget. Whether a widget can hide Keyboard Shortcuts wasn't checked. The test page's `Switch`
-calls `SetFlag` directly and has no `cfg_` property: **OK** is always
-enabled, **Apply** stays disabled whatever the switch does, and closing or
-cancelling the window doesn't ask to save. So a page that saves through
-D-Bus at once works with the standard window: nothing is lost, and the
-buttons don't pretend there's something to apply. Reopening the window
-reloads the page's QML, so a page's changes don't need a plasmashell
-restart; `main.qml`'s do.
+widget. Whether a widget can hide Keyboard Shortcuts wasn't checked. The
+test page's `Switch` calls `SetFlag` directly and has no `cfg_` property:
+**OK** is always enabled, **Apply** stays disabled whatever the switch
+does, and Cancel closes the window without asking to save. So a page that
+saves through D-Bus at once works with the standard window: nothing is
+lost, and the buttons don't pretend there's something to apply. Reopening
+the window reloads the page's QML, so a page's changes don't need a
+plasmashell restart; `main.qml`'s do.
 
 **D-Bus activation and stderr.** With the service stopped and
 `~/.local/share/dbus-1/services/org.hexmode.KuantumSpike.service`
@@ -622,9 +622,9 @@ org.hexmode.kuantumspike`), and the backed-up
 `plasma-org.kde.plasma.desktop-appletsrc` put back with plasmashell
 stopped, which removed the applet and the tray's `knownItems` and
 `extraItems` entries. Read right after `kpackagetool6 -r`, the file still
-held all three ("Tray default, from the source" has what the tray does on uninstall). After
-plasmashell started again the file differed from the backup only in the
-order of two desktop icons in `screenMapping` and
+held all three ("Tray default, from the source" has what the tray does on
+uninstall). After plasmashell started again the file differed from the
+backup only in the order of two desktop icons in `screenMapping` and
 `itemsOnDisabledScreens`, which plasmashell rewrites on start.
 `kglobalshortcutsrc` is still identical to its backup.
 
