@@ -205,15 +205,19 @@ fn owner(screens: &[ScreenId], displays: &[DisplayId], d: usize) -> Option<usize
 /// The memory to save for a pairing (AC-MON-003.8): the display's bus and
 /// EDID hash, `by_user` kept from the user's choice, or the user's "None".
 /// `None` when there is nothing to remember (a panel, or no display left),
-/// so the old memory is kept but not used.
+/// or when the old memory is the user's choice and the rules paired the
+/// screen otherwise (its display is missing): the old memory is kept.
 pub fn memory_for(p: &Pairing, displays: &[DisplayId], old: Option<&PairingMemory>) -> Option<PairingMemory> {
+    let chosen_by_user = matches!(old, Some(PairingMemory::NoDisplay | PairingMemory::Display { by_user: true, .. }));
     match (p.rule, p.bus) {
         (Rule::Panel | Rule::Unpaired, _) => None,
+        // Only another choice of the user's replaces theirs.
+        (rule, _) if chosen_by_user && rule != Rule::UserChoice => None,
         (Rule::UserChoice, None) => Some(PairingMemory::NoDisplay),
         (_, None) => None,
         (rule, Some(bus)) => {
             let display = displays.iter().find(|d| d.bus == bus)?;
-            let by_user = rule == Rule::UserChoice && matches!(old, Some(PairingMemory::Display { by_user: true, .. }));
+            let by_user = rule == Rule::UserChoice;
             Some(PairingMemory::Display { bus, edid_hash: display.edid_hash.clone(), by_user })
         }
     }
@@ -418,8 +422,14 @@ mod tests {
         let p = |bus, rule| Pairing { output: "DP-2".into(), bus, rule, usable: bus.is_some() };
 
         assert_eq!(memory_for(&p(Some(9), Rule::UserChoice), &displays, Some(&user)), Some(user.clone()));
+        // The user's choice is kept while its display is missing, even when
+        // the rules gave the screen another one; only another choice
+        // replaces it.
+        assert_eq!(memory_for(&p(Some(8), Rule::Order), &displays, Some(&user)), None);
+        assert_eq!(memory_for(&p(Some(8), Rule::Edid), &displays, Some(&PairingMemory::NoDisplay)), None);
+        let auto = PairingMemory::Display { bus: 9, edid_hash: "h".into(), by_user: false };
         assert_eq!(
-            memory_for(&p(Some(8), Rule::Order), &displays, Some(&user)),
+            memory_for(&p(Some(8), Rule::Order), &displays, Some(&auto)),
             Some(PairingMemory::Display { bus: 8, edid_hash: "h".into(), by_user: false })
         );
         assert_eq!(
