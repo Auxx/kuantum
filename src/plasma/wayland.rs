@@ -12,7 +12,7 @@ use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, event
 use self::protocols::device::kde_output_device_mode_v2::{self, KdeOutputDeviceModeV2};
 use self::protocols::device::kde_output_device_registry_v2::{self, KdeOutputDeviceRegistryV2};
 use self::protocols::device::kde_output_device_v2::{self, KdeOutputDeviceV2};
-use super::{DeviceEvents, Plasma, PlasmaError, PlasmaScreen, screens_from_devices};
+use super::{DeviceBatch, Plasma, PlasmaError, PlasmaScreen, screens_from_devices};
 
 /// Client bindings generated from `protocols/`.
 #[allow(dead_code, non_camel_case_types, non_upper_case_globals, unused_imports, missing_docs, clippy::all)]
@@ -85,7 +85,7 @@ impl WaylandPlasma {
 
         // The `output` events, then every device's first batch up to `done`.
         queue.roundtrip(&mut state).map_err(|_| PlasmaError::Gone)?;
-        while !state.devices.iter().all(|device| device.done) {
+        while !state.devices.iter().all(|device| device.events.committed().is_some()) {
             queue.blocking_dispatch(&mut state).map_err(|_| PlasmaError::Gone)?;
         }
         let first = state.screens();
@@ -120,12 +120,11 @@ fn run(mut queue: EventQueue<State>, mut state: State) {
     }
 }
 
-/// One device and its events so far.
+/// One device and its events: a change counts only once its `done`
+/// arrives, so a burst is never published half-way.
 struct Device {
     proxy: KdeOutputDeviceV2,
-    events: DeviceEvents,
-    /// Sent its first `done`; until then it is left out of the list.
-    done: bool,
+    events: DeviceBatch,
 }
 
 #[derive(Default)]
@@ -138,7 +137,7 @@ struct State {
 
 impl State {
     fn screens(&self) -> Vec<PlasmaScreen> {
-        screens_from_devices(self.devices.iter().filter(|device| device.done).map(|device| &device.events))
+        screens_from_devices(self.devices.iter().filter_map(|device| device.events.committed()))
     }
 
     /// Sends the list when it changed.
@@ -182,7 +181,7 @@ impl Dispatch<KdeOutputDeviceRegistryV2, ()> for State {
     ) {
         match event {
             kde_output_device_registry_v2::Event::Output { output } => {
-                state.devices.push(Device { proxy: output, events: DeviceEvents::default(), done: false });
+                state.devices.push(Device { proxy: output, events: DeviceBatch::default() });
             }
             kde_output_device_registry_v2::Event::Finished => {
                 tracing::warn!("Plasma stopped announcing new screens");
@@ -207,7 +206,7 @@ impl Dispatch<KdeOutputDeviceV2, ()> for State {
         use kde_output_device_v2::Event;
 
         let Some(index) = state.devices.iter().position(|device| &device.proxy == proxy) else { return };
-        let ev = &mut state.devices[index].events;
+        let ev = &mut state.devices[index].events.pending;
         match event {
             Event::Name { name } => ev.name = Some(name),
             Event::Geometry { make, model, .. } => {
@@ -236,7 +235,7 @@ impl Dispatch<KdeOutputDeviceV2, ()> for State {
             Event::Brightness { brightness } => ev.brightness = Some(brightness),
             Event::DdcCiAllowed { allowed } => ev.ddc_ci_allowed = Some(allowed),
             Event::Done => {
-                state.devices[index].done = true;
+                state.devices[index].events.done();
                 state.publish();
             }
             Event::Removed => {

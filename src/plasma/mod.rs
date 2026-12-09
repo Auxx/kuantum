@@ -137,6 +137,26 @@ pub fn screen_from_events(ev: &DeviceEvents) -> Option<PlasmaScreen> {
     })
 }
 
+/// One device's events: those since its last `done`, and those up to it.
+#[derive(Debug, Clone, Default)]
+pub struct DeviceBatch {
+    /// Every event so far, the ones since the last `done` included.
+    pub pending: DeviceEvents,
+    committed: Option<DeviceEvents>,
+}
+
+impl DeviceBatch {
+    /// The device sent `done`: what it sent so far counts.
+    pub fn done(&mut self) {
+        self.committed = Some(self.pending.clone());
+    }
+
+    /// The events up to the last `done`; `None` before the first.
+    pub fn committed(&self) -> Option<&DeviceEvents> {
+        self.committed.as_ref()
+    }
+}
+
 /// The screens of every device, sorted by output name.
 pub fn screens_from_devices<'a>(devices: impl IntoIterator<Item = &'a DeviceEvents>) -> Vec<PlasmaScreen> {
     let mut screens: Vec<_> = devices.into_iter().filter_map(screen_from_events).collect();
@@ -319,6 +339,17 @@ mod tests {
             [named("HDMI-A-1"), named("DP-3"), DeviceEvents { enabled: Some(0), ..named("DP-1") }, named("DP-2")];
         let outputs: Vec<_> = screens_from_devices(&devices).into_iter().map(|s| s.output).collect();
         assert_eq!(outputs, ["DP-2", "DP-3", "HDMI-A-1"]);
+    }
+
+    #[test]
+    fn events_count_only_after_done() {
+        let mut batch = DeviceBatch { pending: dp2(), ..DeviceBatch::default() };
+        assert_eq!(batch.committed(), None);
+        batch.done();
+        batch.pending.high_dynamic_range = Some(0);
+        assert_eq!(batch.committed().unwrap().high_dynamic_range, Some(1));
+        batch.done();
+        assert_eq!(batch.committed().unwrap().high_dynamic_range, Some(0));
     }
 
     #[test]
