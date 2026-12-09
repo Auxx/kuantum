@@ -1,0 +1,6 @@
+//! Kuantum's service: brightness for Plasma's screens over DDC/CI and
+//! Plasma's own display settings, served to the widget over D-Bus.
+
+pub mod dbus;
+pub mod log;
+pub mod state;

@@ -19,6 +19,29 @@ Rust comes from [rustup](https://rustup.rs); the version is pinned in
 `rust-toolchain.toml`. Run `rustup toolchain install` once in the
 repository to install it.
 
+## Running from source
+
+```sh
+cargo run
+```
+
+The service takes the name `org.hexmode.Kuantum` on the session bus and
+logs to stderr. Set `KUANTUM_DEBUG=1` to add debug lines:
+
+```sh
+KUANTUM_DEBUG=1 cargo run
+```
+
+When the session's D-Bus starts the service, its log goes to the user's
+journal:
+
+```sh
+journalctl --user -t kuantum
+```
+
+Only one copy runs at a time: a second one logs "Kuantum is already
+running" and exits.
+
 ## Checks
 
 The PR checks run these on every pull request and every push to `master`.
