@@ -9,10 +9,31 @@ use serde::{Deserialize, Serialize};
 
 /// A screen's range: level 0 sends `min`, level 100 sends `max`, both in
 /// percent of what the screen accepts. `0 ≤ min < max ≤ 100`.
+///
+/// Serde reads and writes the settings file's form, `{min, max}`, and
+/// refuses a range `Range::new` would. The state document's form is
+/// [`Range::as_array`]. A range built by hand that breaks the rule acts as
+/// [`Range::DEFAULT`] in [`level_to_value`] and [`value_to_level`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "RawRange")]
 pub struct Range {
     pub min: u8,
     pub max: u8,
+}
+
+/// A range as read, before it is checked.
+#[derive(Deserialize)]
+struct RawRange {
+    min: u8,
+    max: u8,
+}
+
+impl TryFrom<RawRange> for Range {
+    type Error = RangeError;
+
+    fn try_from(raw: RawRange) -> Result<Self, Self::Error> {
+        Range::new(raw.min, raw.max)
+    }
 }
 
 /// Why a range was refused.
@@ -25,6 +46,16 @@ pub enum RangeError {
 impl Range {
     /// The default range, 0–100.
     pub const DEFAULT: Range = Range { min: 0, max: 100 };
+
+    /// `[min, max]`, the state document's form (`.range`).
+    pub fn as_array(self) -> [u8; 2] {
+        [self.min, self.max]
+    }
+
+    /// This range if it keeps the rule, otherwise the default.
+    fn or_default(self) -> Range {
+        Range::new(self.min, self.max).unwrap_or(Range::DEFAULT)
+    }
 
     /// A range, if `min < max ≤ 100`.
     pub fn new(min: u8, max: u8) -> Result<Range, RangeError> {
@@ -52,23 +83,35 @@ impl std::error::Error for RangeError {}
 /// What level `level` sends to a screen that accepts `0..=max_value`
 /// (AC-MON-004.2, .3).
 pub fn level_to_value(level: u8, range: Range, max_value: u16) -> u16 {
-    let level = f64::from(level.min(100));
-    let (min, max) = (f64::from(range.min), f64::from(range.max));
-    let percent = min + level * (max - min) / 100.0;
-    // `f64::round` rounds halves away from zero; the cast saturates.
-    (f64::from(max_value) * percent / 100.0).round() as u16
+    let range = range.or_default();
+    let level = u64::from(level.min(100));
+    let (min, max) = (u64::from(range.min), u64::from(range.max));
+    // Exactly: max_value × (100·min + level·(max − min)) / 10000, in whole
+    // numbers so that a half is a half; it never exceeds max_value.
+    let num = u64::from(max_value) * (100 * min + level * (max - min));
+    round_div(num, 10_000) as u16
 }
 
 /// The level a brightness of `value` stands for, clamped to 0–100
 /// (AC-MON-004.4).
 pub fn value_to_level(value: u16, range: Range, max_value: u16) -> u8 {
-    if max_value == 0 || range.min >= range.max {
+    if max_value == 0 {
         return 0;
     }
-    let (min, max) = (f64::from(range.min), f64::from(range.max));
-    let percent = f64::from(value) * 100.0 / f64::from(max_value);
-    let level = ((percent - min) * 100.0 / (max - min)).round();
-    level.clamp(0.0, 100.0) as u8
+    let range = range.or_default();
+    let (min, max) = (u64::from(range.min), u64::from(range.max));
+    // Exactly: (10000·value / max_value − 100·min) / (max − min).
+    let scaled = 10_000 * u64::from(value);
+    let floor = 100 * min * u64::from(max_value);
+    if scaled <= floor {
+        return 0;
+    }
+    round_div(scaled - floor, u64::from(max_value) * (max - min)).min(100) as u8
+}
+
+/// `num / den` rounded to the nearest whole number, halves up.
+fn round_div(num: u64, den: u64) -> u64 {
+    (2 * num + den) / (2 * den)
 }
 
 /// How the All monitors slider, keys and scrolling treat screens at
@@ -235,6 +278,76 @@ mod tests {
         assert_eq!(level_to_value(50, Range::DEFAULT, 255), 128);
         // 5 % of 10 is 0.5.
         assert_eq!(level_to_value(5, Range::DEFAULT, 10), 1);
+    }
+
+    #[test]
+    fn ac_mon_004_2_exact_halves_round_up() {
+        // Each is exactly x.5; floating point used to land on x.4999….
+        assert_eq!(level_to_value(95, range(0, 17), 1000), 162);
+        assert_eq!(level_to_value(85, range(0, 19), 1000), 162);
+        assert_eq!(level_to_value(93, range(0, 35), 1000), 326);
+        assert_eq!(level_to_value(99, range(0, 65), 1000), 644);
+    }
+
+    #[test]
+    fn ac_mon_004_2_nearest_value_everywhere() {
+        // Exactly, value = max_value × (100·min + level·(max − min)) / 10000.
+        for max_value in [10u16, 100, 255, 1000, 10_000, u16::MAX] {
+            for min in 0..100u8 {
+                for max in (min + 1)..=100 {
+                    let r = range(min, max);
+                    for level in 0..=100u8 {
+                        let exact =
+                            u64::from(max_value) * (100 * u64::from(min) + u64::from(level) * u64::from(max - min));
+                        let sent = u64::from(level_to_value(level, r, max_value)) * 10_000;
+                        // Within half a step, and a half rounds up.
+                        assert!(
+                            sent + 5_000 > exact && sent <= exact + 5_000,
+                            "max_value {max_value}, range {min}–{max}, level {level}: sent {}",
+                            sent / 10_000
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn value_to_level_rounds_halves_up() {
+        // 1 of 200 is 0.5 %, level 0.5.
+        assert_eq!(value_to_level(1, Range::DEFAULT, 200), 1);
+        // Range 0–20, max 1000: 1 is 0.1 %, level 0.5.
+        assert_eq!(value_to_level(1, range(0, 20), 1000), 1);
+    }
+
+    #[test]
+    fn bad_range_acts_as_default() {
+        let too_wide = Range { min: 0, max: 200 };
+        let backwards = Range { min: 80, max: 10 };
+        for bad in [too_wide, backwards, Range { min: 50, max: 50 }] {
+            assert_eq!(level_to_value(100, bad, 100), 100);
+            assert_eq!(level_to_value(0, bad, 100), 0);
+            assert_eq!(level_to_value(30, bad, 255), 77);
+            assert_eq!(value_to_level(100, bad, 100), 100);
+            assert_eq!(value_to_level(30, bad, 100), 30);
+        }
+    }
+
+    #[test]
+    fn range_deserialize_checks() {
+        let ok: Range = serde_json::from_str(r#"{"min":10,"max":80}"#).unwrap();
+        assert_eq!(ok, range(10, 80));
+        for bad in [r#"{"min":0,"max":200}"#, r#"{"min":80,"max":10}"#, r#"{"min":50,"max":50}"#] {
+            assert!(serde_json::from_str::<Range>(bad).is_err(), "{bad} accepted");
+        }
+        // The settings file's form is fields, not a list.
+        assert_eq!(serde_json::to_value(range(10, 80)).unwrap(), serde_json::json!({"min": 10, "max": 80}));
+    }
+
+    #[test]
+    fn range_as_array_for_state_document() {
+        assert_eq!(range(10, 80).as_array(), [10, 80]);
+        assert_eq!(Range::DEFAULT.as_array(), [0, 100]);
     }
 
     #[test]

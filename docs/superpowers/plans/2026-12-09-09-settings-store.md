@@ -30,6 +30,9 @@ REQ-MON-003 (.8, memory), REQ-MON-004 (.3, default range).
   warning is logged, and the defaults are used.
 - A screen entry whose range is invalid keeps its name and pairing and gets
   the default range, with a warning.
+  `Range`'s own `Deserialize` refuses an invalid range (plan 08), which
+  would fail the whole file: read a screen's range as plain `min`/`max`
+  numbers and pass them to `Range::new`, so only that screen falls back.
 - Saving writes `config.toml.tmp` in the same folder, then renames it over
   `config.toml`; the folder is created if missing.
 
