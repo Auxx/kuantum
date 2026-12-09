@@ -144,7 +144,7 @@ brightness (in the UI), paper white, reference white.
 **Difference mode**
 : The setting that decides how the All monitors slider, keys and scrolling
 treat screens at different levels: **Keep the gap** (the default) or
-**Match the dimmest** (REQ-IN). _Avoid_ sync mode, link mode.
+**Match the dimmest** (REQ-MON). _Avoid_ sync mode, link mode.
 
 ## Settings and Plasma integration
 

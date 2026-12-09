@@ -72,7 +72,7 @@ NF-1.4.
       `ac_mon_008_3_state_changed_signal` (a new watch value → one
       `StateChanged` with it). In `src/state.rs`:
       `empty_state_has_all_top_level_fields` (`version`, `differenceMode`
-      = `"keep-gap"`, `ownKeys` = true, `plasmaDdcCi` = true, `screens` = [],
+      = `"keep-gap"`, `ownKeys` = true, `plasmaDdcCi` = true, `allLevel` = null, `screens` = [],
       `displays` = []).
 - [ ] **Step 2: Run them and see them fail** — `cargo test`.
 - [ ] **Step 3: Implement** `log`, `state::empty_state_json`, `dbus`.
