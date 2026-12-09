@@ -521,3 +521,97 @@ brightnessChanged(in i percent)        # the old single-screen form
 indicator appeared, on the screen with the mouse, with two rows, each with
 its label and value. Calls for different `displayId`s add rows to the same
 indicator rather than replacing it.
+
+### The test widget
+
+`spikes/desktop/plasmoid` (ID `org.hexmode.kuantumspike`) with
+`spikes/desktop/service.py`, a session D-Bus service
+`org.hexmode.KuantumSpike` at `/org/hexmode/KuantumSpike` with
+`GetState() → s` (a 2162-character JSON), `SetFlag(b)`, a
+`StateChanged(s)` signal every 5 s and on `SetFlag`, and a `Version`
+property. `kglobalshortcutsrc` and `plasma-org.kde.plasma.desktop-appletsrc`
+were backed up first.
+
+**Shown in the tray by default.** Installed with `kpackagetool6 -t
+Plasma/Applet -i` and `systemctl --user restart plasma-plasmashell`, the
+icon appeared in the system tray itself, not under the overflow arrow,
+with no change in System Tray settings (manual). Plasma appended
+`org.hexmode.kuantumspike` to the tray's `knownItems` and `extraItems` and
+created an applet for it. The metadata that does it: `KPlugin`
+`EnabledByDefault` `true`, `X-Plasma-NotificationArea` `"true"`,
+`X-Plasma-NotificationAreaCategory` `"Hardware"`.
+
+**The QML D-Bus module** (`org.kde.plasma.workspace.dbus`, all from QML,
+manual):
+
+- `SessionBus.asyncCall({service, path, iface, member, arguments,
+  signature}, resolve, reject)`: both callbacks get the
+  `DBusPendingReply`, not the value; the result is `reply.value`, the
+  error `reply.error.name` and `reply.error.message`.
+  `GetState` brought the 2162 characters whole, in 123 ms from the click
+  (the service already running).
+- **`signature` is the whole argument list, as a struct**: `SetFlag(true)`
+  needs `"signature": "(b)"`. With `"b"` the module encodes the argument
+  *list* as one bool and sends no arguments at all; the service then fails
+  with `TypeError: SetFlag() missing 1 required positional argument`
+  (`components/dbus/dbusencoder.cpp`, `encode`;
+  `dbuspendingreply.cpp:73-78`). An empty `signature` makes the module
+  introspect the service first and take the signature from there
+  (`dbuspendingreply.cpp:27-36`), one more round trip per call.
+- `SignalWatcher` (with `service`, `path`, `iface`) calls a function
+  named `dbus` + the signal's name on itself: `function
+  dbusStateChanged(json)` received every `StateChanged`, 2162 characters
+  each time (`dbussignalwatcher.cpp:170`).
+- `Properties` (with `service`, `path`, `iface`) reads the interface's
+  properties into `properties.<Name>`: `properties.Version` was
+  `0.0.1-spike`.
+- `DBusServiceWatcher` with `watchedService`: `registered` went `false`
+  when the service was killed and `true` when it started again, and
+  `StateChanged` updates resumed by themselves.
+
+**The Configure window** (right-click → Configure, manual) listed the
+pages **Test** (the widget's own, from `contents/config/config.qml`),
+**Keyboard Shortcuts** and **About**, which Plasma adds to every widget;
+About shows `metadata.json`'s `KPlugin` fields. The test page's `Switch`
+calls `SetFlag` directly and has no `cfg_` property: **OK** is always
+enabled, **Apply** stays disabled whatever the switch does, and closing or
+cancelling the window doesn't ask to save. So a page that saves through
+D-Bus at once works with the standard window: nothing is lost, and the
+buttons don't pretend there's something to apply. Reopening the window
+reloads the page's QML, so a page's changes don't need a plasmashell
+restart; `main.qml`'s do.
+
+**D-Bus activation and stderr.** With the service stopped and
+`~/.local/share/dbus-1/services/org.hexmode.KuantumSpike.service`
+
+```ini
+[D-BUS Service]
+Name=org.hexmode.KuantumSpike
+Exec=/usr/bin/python3 /home/aux/dev/kuantum/spikes/desktop/service.py
+```
+
+installed, the widget's `GetState` started the service and got its answer
+(manual). The bus is `dbus-broker` 37; it started the service as the
+transient systemd user unit `dbus-:1.2-org.hexmode.KuantumSpike@0.service`
+(in `app.slice`), whose stderr is the journal: `journalctl --user -u
+'dbus-:1.2-org.hexmode.KuantumSpike@0.service'` shows it, tagged with the
+executable's name (`python3[193382]: spike service started`), so
+`journalctl --user -t kuantum` will find the real service's lines. The
+folder `~/.local/share/dbus-1/services` didn't exist before: the bus only
+saw the new file after `ReloadConfig` (`busctl --user call
+org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus
+ReloadConfig`), so a development install that creates the folder has to
+reload the bus.
+
+**Undone:** the activated service stopped (`systemctl --user stop` its
+unit), the service file and the folders created for it removed, the bus
+reloaded (no `KuantumSpike` among `busctl --user list --activatable`), the
+widget removed (`kpackagetool6 -t Plasma/Applet -r
+org.hexmode.kuantumspike`), and the backed-up
+`plasma-org.kde.plasma.desktop-appletsrc` put back with plasmashell
+stopped, which removed the applet and the tray's `knownItems` and
+`extraItems` entries; uninstalling the package alone left all three. After
+plasmashell started again the file differed from the backup only in the
+order of two desktop icons in `screenMapping` and
+`itemsOnDisabledScreens`, which plasmashell rewrites on start.
+`kglobalshortcutsrc` is still identical to its backup.
