@@ -428,3 +428,96 @@ and Plasma lists only `DP-2` (`kscreen-doctor -o`).
   libddcutil (`ldd`; PowerDevil does), so KWin's writes and Kuantum's aren't
   serialised. Nothing went wrong in these runs; the MVP's
   risk "Plasma and Kuantum both driving DDC/CI in SDR" covers it.
+
+## 3. Plasma's desktop services
+
+Checked 2026-12-09 with `gdbus` and `spikes/desktop` (plan 03), HDR on for
+both monitors. Source references are to Plasma 6.8.4's tags.
+
+### Brightness keys
+
+`kglobalshortcutsrc` was backed up first. Every call goes to
+`org.kde.kglobalaccel /kglobalaccel`, interface `org.kde.KGlobalAccel`. An
+action ID is `as` `[component, action, component friendly name, action
+friendly name]`; keys are `a(ai)`, one `(ai)` of four Qt key codes per
+sequence (unused slots 0).
+
+| Key                          | Qt key code              | `org_kde_powerdevil` action          |
+| ---------------------------- | ------------------------ | ------------------------------------ |
+| Monitor Brightness Up        | `16777394` (`0x010000b2`) | `Increase Screen Brightness`         |
+| Monitor Brightness Down      | `16777395` (`0x010000b3`) | `Decrease Screen Brightness`         |
+| Shift+Monitor Brightness Up  | `50331826` (`0x030000b2`) | `Increase Screen Brightness Small`   |
+| Shift+Monitor Brightness Down | `50331827` (`0x030000b3`) | `Decrease Screen Brightness Small`   |
+
+Shift is `0x02000000` added to the key code.
+
+**Taking the keys**, in this order (KGlobalAccel refuses a key another
+action holds, so Plasma's are cleared first):
+
+```sh
+K='gdbus call --session -d org.kde.kglobalaccel -o /kglobalaccel -m org.kde.KGlobalAccel'
+# 1. clear each of Plasma's four actions
+$K.setForeignShortcutKeys "['org_kde_powerdevil','Increase Screen Brightness','','']" '@a(ai) []'
+# 2. for each of our four actions
+id="['org.hexmode.KuantumSpike','brightness-up','Kuantum Spike','brightness-up']"
+$K.doRegister "$id"
+$K.setShortcutKeys "$id" '[([16777394,0,0,0],)]' 2   # SetPresetShortcut: the default
+$K.setShortcutKeys "$id" '[([16777394,0,0,0],)]' 4   # NoAutoloading: the active key
+```
+
+Each `setShortcutKeys` returned the key it was given, so it was accepted.
+`kglobalshortcutsrc` then held
+
+```ini
+[org.hexmode.KuantumSpike]
+_k_friendly_name=Kuantum Spike
+brightness-down=Monitor Brightness Down,none,brightness-down
+...
+[org_kde_powerdevil]
+Decrease Screen Brightness=none,Monitor Brightness Down,Decrease Screen Brightness
+...
+```
+
+(active key, default key, friendly name): Plasma's actions keep their
+defaults, so "Defaults" in System Settings' Shortcuts page would give the
+keys back to Plasma while Kuantum still holds them; KGlobalAccel would
+refuse that as a conflict, so the page would show a conflict instead.
+
+**Pressing the keys (manual):** each of the four keys emitted
+`globalShortcutPressed` and `globalShortcutReleased` (`s component, s
+action, x timestamp`, timestamp 0) on `/component/org_hexmode_KuantumSpike`,
+interface `org.kde.kglobalaccel.Component`, and Plasma's brightness didn't
+change (both screens stayed at 10000, no indicator). No process had called
+`doRegister` for the component in that session: KGlobalAccel emits the
+signal for a registered component whether or not its owner is running, so
+a stopped service silently swallows the keys.
+
+**Giving them back:**
+
+```sh
+$K.unregister org.hexmode.KuantumSpike brightness-up      # → true, per action
+$K.setForeignShortcutKeys "['org_kde_powerdevil','Increase Screen Brightness','','']" '[([16777394,0,0,0],)]'
+```
+
+Afterwards `kglobalshortcutsrc` was byte-identical to the backup (the
+component's group removed, Plasma's keys back), `allComponents` no longer
+listed the component, and the keys changed brightness through Plasma with
+its indicator again (manual).
+
+### Brightness indicator
+
+`org.kde.plasmashell /org/kde/osdService`, interface `org.kde.osdService`:
+
+```
+screenBrightnessChanged(in i percent, in s displayId, in s displayLabel,
+                        in i priority, in (iiii) screenRect)
+brightnessChanged(in i percent)        # the old single-screen form
+```
+
+`screenRect` is `x, y, width, height` in the layout's logical coordinates
+(`kscreen-doctor -o`'s geometry). Called for `DP-2` at 30
+(`(2575,0,2560,1440)`, label `HKC S2741LM (DP-2)`) and then `DP-3` at 60
+(`(0,0,2575,1449)`), both with priority 0, 0.3 s apart (manual): **one**
+indicator appeared, on the screen with the mouse, with two rows, each with
+its label and value. Calls for different `displayId`s add rows to the same
+indicator rather than replacing it.
