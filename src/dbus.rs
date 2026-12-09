@@ -2,6 +2,7 @@
 //! lives here: the state document comes from the engine through a watch
 //! channel.
 
+use futures_util::StreamExt;
 use tokio::sync::watch;
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
@@ -50,7 +51,7 @@ impl KuantumInterface {
 }
 
 /// Sends `StateChanged` on `conn` for every new state document, until the
-/// sender is dropped.
+/// sender is dropped. A document identical to the last one sent is skipped.
 pub async fn emit_state_changes(conn: Connection, mut state: watch::Receiver<String>) {
     let emitter = match SignalEmitter::new(&conn, OBJECT_PATH) {
         Ok(emitter) => emitter,
@@ -59,18 +60,30 @@ pub async fn emit_state_changes(conn: Connection, mut state: watch::Receiver<Str
             return;
         }
     };
+    let mut last: Option<String> = None;
     while state.changed().await.is_ok() {
         let doc = state.borrow_and_update().clone();
+        if last.as_ref() == Some(&doc) {
+            continue;
+        }
+        last = Some(doc.clone());
         if let Err(err) = KuantumInterface::state_changed(&emitter, &doc).await {
             tracing::warn!("sending StateChanged failed: {err}");
         }
     }
 }
 
+/// Returns when `conn` is closed: the bus went away or the peer hung up.
+pub async fn wait_for_disconnect(conn: &Connection) {
+    // The stream sees every message and ends when the connection closes;
+    // draining it keeps zbus from waiting on a full queue.
+    let mut messages = zbus::MessageStream::from(conn);
+    while messages.next().await.is_some() {}
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use futures_util::StreamExt;
     use std::time::Duration;
     use tokio::net::UnixStream;
     use zbus::connection::Builder;
@@ -139,5 +152,31 @@ mod tests {
         assert_eq!(first.args().unwrap().state, "{\"a\":2}");
         let second = tokio::time::timeout(Duration::from_millis(200), signals.next()).await;
         assert!(second.is_err(), "more than one StateChanged");
+    }
+
+    #[tokio::test]
+    async fn ac_mon_008_3_no_state_changed_for_identical_document() {
+        let (tx, rx) = watch::channel(String::from("{}"));
+        let (server, proxy) = pair(rx.clone()).await;
+        let mut signals = proxy.receive_state_changed().await.unwrap();
+        tokio::spawn(emit_state_changes(server, rx));
+
+        tx.send(String::from("{\"a\":3}")).unwrap();
+        tokio::time::timeout(Duration::from_secs(2), signals.next()).await.expect("no StateChanged").unwrap();
+        tx.send(String::from("{\"a\":3}")).unwrap();
+        let again = tokio::time::timeout(Duration::from_millis(200), signals.next()).await;
+        assert!(again.is_err(), "StateChanged for an unchanged document");
+    }
+
+    #[tokio::test]
+    async fn wait_for_disconnect_returns_when_the_peer_hangs_up() {
+        let (_tx, rx) = watch::channel(String::from("{}"));
+        let (server, proxy) = pair(rx).await;
+        let client = proxy.inner().connection().clone();
+        drop(proxy);
+        drop(client);
+        tokio::time::timeout(Duration::from_secs(2), wait_for_disconnect(&server))
+            .await
+            .expect("disconnect not noticed");
     }
 }

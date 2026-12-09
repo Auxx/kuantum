@@ -1,7 +1,7 @@
 use std::process::ExitCode;
 
 use kuantum::{dbus, log, state};
-use tokio::signal::unix::{SignalKind, signal};
+use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 
@@ -10,29 +10,55 @@ async fn main() -> ExitCode {
     log::init();
     tracing::info!("Kuantum {} starting", env!("CARGO_PKG_VERSION"));
 
-    let (_state_tx, state_rx) = watch::channel(state::empty_state_json());
-    let conn = match serve(state_rx.clone()).await {
-        Ok(conn) => conn,
+    // Caught from the start, so a stop during startup still exits cleanly.
+    let (mut term, mut int) = match stop_signals() {
+        Ok(signals) => signals,
         Err(err) => {
-            tracing::error!("{err}");
+            tracing::error!("cannot catch stop signals: {err}");
             return ExitCode::FAILURE;
         }
     };
-    tokio::spawn(dbus::emit_state_changes(conn, state_rx));
 
-    if let Err(err) = wait_for_stop().await {
-        tracing::error!("cannot wait for a stop signal: {err}");
-        return ExitCode::FAILURE;
+    let (_state_tx, state_rx) = watch::channel(state::empty_state_json());
+    let conn = tokio::select! {
+        served = serve(state_rx.clone()) => match served {
+            Ok(conn) => conn,
+            Err(err) => {
+                tracing::error!("{err}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ = term.recv() => return stopping(),
+        _ = int.recv() => return stopping(),
+    };
+    tokio::spawn(dbus::emit_state_changes(conn.clone(), state_rx));
+
+    tokio::select! {
+        _ = dbus::wait_for_disconnect(&conn) => {
+            tracing::error!("lost the session bus");
+            ExitCode::FAILURE
+        }
+        _ = term.recv() => stopping(),
+        _ = int.recv() => stopping(),
     }
+}
+
+fn stopping() -> ExitCode {
     tracing::info!("stopping");
     ExitCode::SUCCESS
+}
+
+/// SIGTERM and SIGINT.
+fn stop_signals() -> std::io::Result<(Signal, Signal)> {
+    Ok((signal(SignalKind::terminate())?, signal(SignalKind::interrupt())?))
 }
 
 /// Serves the interface on the session bus and takes the bus name.
 async fn serve(state: watch::Receiver<String>) -> Result<zbus::Connection, String> {
     let conn = zbus::connection::Builder::session()
-        .and_then(|b| b.serve_at(dbus::OBJECT_PATH, dbus::KuantumInterface::new(state)))
         .map_err(|err| format!("cannot connect to the session bus: {err}"))?
+        .serve_at(dbus::OBJECT_PATH, dbus::KuantumInterface::new(state))
+        .map_err(|err| format!("cannot serve {}: {err}", dbus::OBJECT_PATH))?
         .build()
         .await
         .map_err(|err| format!("cannot connect to the session bus: {err}"))?;
@@ -49,15 +75,4 @@ async fn serve(state: watch::Receiver<String>) -> Result<zbus::Connection, Strin
         }
         RequestNameReply::Exists | RequestNameReply::InQueue => Err(String::from("Kuantum is already running")),
     }
-}
-
-/// Waits for SIGTERM or SIGINT.
-async fn wait_for_stop() -> std::io::Result<()> {
-    let mut term = signal(SignalKind::terminate())?;
-    let mut int = signal(SignalKind::interrupt())?;
-    tokio::select! {
-        _ = term.recv() => {}
-        _ = int.recv() => {}
-    }
-    Ok(())
 }
