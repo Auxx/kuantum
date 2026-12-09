@@ -3,6 +3,7 @@
 //! No I/O: everything that moves brightness goes through here.
 
 use std::fmt;
+use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
@@ -68,6 +69,97 @@ pub fn value_to_level(value: u16, range: Range, max_value: u16) -> u8 {
     let percent = f64::from(value) * 100.0 / f64::from(max_value);
     let level = ((percent - min) * 100.0 / (max - min)).round();
     level.clamp(0.0, 100.0) as u8
+}
+
+/// How the All monitors slider, keys and scrolling treat screens at
+/// different levels (REQ-MON-005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DifferenceMode {
+    /// Every screen moves by the same number of levels.
+    #[default]
+    KeepGap,
+    /// Every screen is set to the lowest level among them.
+    MatchDimmest,
+}
+
+/// A difference mode name that is neither `keep-gap` nor `match-dimmest`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownDifferenceMode(pub String);
+
+impl fmt::Display for UnknownDifferenceMode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Unknown difference mode: {}", self.0)
+    }
+}
+
+impl std::error::Error for UnknownDifferenceMode {}
+
+impl DifferenceMode {
+    /// The mode's name in settings and on D-Bus.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DifferenceMode::KeepGap => "keep-gap",
+            DifferenceMode::MatchDimmest => "match-dimmest",
+        }
+    }
+}
+
+impl FromStr for DifferenceMode {
+    type Err = UnknownDifferenceMode;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "keep-gap" => Ok(DifferenceMode::KeepGap),
+            "match-dimmest" => Ok(DifferenceMode::MatchDimmest),
+            _ => Err(UnknownDifferenceMode(s.to_string())),
+        }
+    }
+}
+
+/// The All monitors level (AC-MON-005.5); `None` with no screens.
+pub fn all_level(levels: &[u8], mode: DifferenceMode) -> Option<u8> {
+    match mode {
+        DifferenceMode::KeepGap => {
+            if levels.is_empty() {
+                return None;
+            }
+            let sum: u64 = levels.iter().map(|&l| u64::from(l)).sum();
+            let n = levels.len() as u64;
+            // The mean, rounded half away from zero: ⌊(2·sum + n) / 2n⌋.
+            let mean = (2 * sum + n) / (2 * n);
+            Some(mean.min(100) as u8)
+        }
+        DifferenceMode::MatchDimmest => levels.iter().copied().min(),
+    }
+}
+
+/// The levels after a step of `delta` levels (AC-MON-005.1 to .3).
+pub fn step(levels: &[u8], delta: i16, mode: DifferenceMode) -> Vec<u8> {
+    match mode {
+        DifferenceMode::KeepGap => levels.iter().map(|&l| shift(l, delta.into())).collect(),
+        DifferenceMode::MatchDimmest => match levels.iter().copied().min() {
+            Some(lowest) => vec![shift(lowest, delta.into()); levels.len()],
+            None => Vec::new(),
+        },
+    }
+}
+
+/// The levels while the All monitors slider is dragged from `start_all`,
+/// with the screens at `start`, to `new_all` (AC-MON-005.6, .7).
+pub fn drag(start: &[u8], start_all: u8, new_all: u8, mode: DifferenceMode) -> Vec<u8> {
+    match mode {
+        DifferenceMode::KeepGap => {
+            let delta = i32::from(new_all) - i32::from(start_all);
+            start.iter().map(|&l| shift(l, delta)).collect()
+        }
+        DifferenceMode::MatchDimmest => vec![new_all.min(100); start.len()],
+    }
+}
+
+/// `level + delta`, stopped at 0 and 100.
+fn shift(level: u8, delta: i32) -> u8 {
+    (i32::from(level) + delta).clamp(0, 100) as u8
 }
 
 #[cfg(test)]
@@ -179,5 +271,119 @@ mod tests {
         assert_eq!(level_to_value(100, range(10, 80), 0), 0);
         assert_eq!(value_to_level(0, Range::DEFAULT, 0), 0);
         assert_eq!(value_to_level(50, range(10, 80), 0), 0);
+    }
+
+    use DifferenceMode::{KeepGap, MatchDimmest};
+
+    #[test]
+    fn ac_mon_005_1_keep_gap_step_up() {
+        assert_eq!(step(&[30, 60], 5, KeepGap), [35, 65]);
+    }
+
+    #[test]
+    fn ac_mon_005_2_keep_gap_clamps() {
+        assert_eq!(step(&[98, 60], 5, KeepGap), [100, 65]);
+        assert_eq!(step(&[2, 60], -5, KeepGap), [0, 55]);
+    }
+
+    #[test]
+    fn ac_mon_005_2_gap_not_remembered() {
+        assert_eq!(step(&[100, 65], -5, KeepGap), [95, 60]);
+    }
+
+    #[test]
+    fn ac_mon_005_3_match_dimmest_up() {
+        assert_eq!(step(&[30, 60], 5, MatchDimmest), [35, 35]);
+    }
+
+    #[test]
+    fn ac_mon_005_3_match_dimmest_down() {
+        assert_eq!(step(&[30, 60], -5, MatchDimmest), [25, 25]);
+    }
+
+    #[test]
+    fn match_dimmest_clamps_at_zero() {
+        assert_eq!(step(&[3, 60], -5, MatchDimmest), [0, 0]);
+        assert_eq!(step(&[98, 99], 5, MatchDimmest), [100, 100]);
+    }
+
+    #[test]
+    fn steps_clamp_whole_range_deltas() {
+        assert_eq!(step(&[30, 60], 100, KeepGap), [100, 100]);
+        assert_eq!(step(&[30, 60], -100, KeepGap), [0, 0]);
+        assert_eq!(step(&[30, 60], i16::MAX, MatchDimmest), [100, 100]);
+        assert_eq!(step(&[30, 60], i16::MIN, KeepGap), [0, 0]);
+    }
+
+    #[test]
+    fn step_with_no_screens_is_empty() {
+        assert!(step(&[], 5, KeepGap).is_empty());
+        assert!(step(&[], 5, MatchDimmest).is_empty());
+        assert!(drag(&[], 0, 50, KeepGap).is_empty());
+        assert!(drag(&[], 0, 50, MatchDimmest).is_empty());
+    }
+
+    #[test]
+    fn ac_mon_005_5_all_level_keep_gap_is_mean() {
+        assert_eq!(all_level(&[30, 60], KeepGap), Some(45));
+        assert_eq!(all_level(&[30, 61], KeepGap), Some(46));
+        assert_eq!(all_level(&[100, 100, 100], KeepGap), Some(100));
+    }
+
+    #[test]
+    fn ac_mon_005_5_all_level_match_is_lowest() {
+        assert_eq!(all_level(&[30, 60], MatchDimmest), Some(30));
+        assert_eq!(all_level(&[30, 61], MatchDimmest), Some(30));
+    }
+
+    #[test]
+    fn all_level_empty_is_none() {
+        assert_eq!(all_level(&[], KeepGap), None);
+        assert_eq!(all_level(&[], MatchDimmest), None);
+    }
+
+    #[test]
+    fn ac_mon_005_6_keep_gap_drag() {
+        assert_eq!(drag(&[30, 60], 45, 55, KeepGap), [40, 70]);
+        assert_eq!(drag(&[30, 60], 45, 100, KeepGap), [85, 100]);
+        assert_eq!(drag(&[30, 60], 45, 0, KeepGap), [0, 15]);
+    }
+
+    #[test]
+    fn ac_mon_005_6_drag_back_restores() {
+        let start = [30, 60];
+        assert_eq!(drag(&start, 45, 100, KeepGap), [85, 100]);
+        assert_eq!(drag(&start, 45, 0, KeepGap), [0, 15]);
+        assert_eq!(drag(&start, 45, 45, KeepGap), [30, 60]);
+    }
+
+    #[test]
+    fn ac_mon_005_7_match_drag_sets_all() {
+        assert_eq!(drag(&[30, 60], 30, 70, MatchDimmest), [70, 70]);
+        assert_eq!(drag(&[30, 60], 30, 0, MatchDimmest), [0, 0]);
+    }
+
+    #[test]
+    fn single_screen_both_modes() {
+        for mode in [KeepGap, MatchDimmest] {
+            assert_eq!(step(&[40], 5, mode), [45]);
+            assert_eq!(all_level(&[40], mode), Some(40));
+            assert_eq!(drag(&[40], 40, 70, mode), [70]);
+        }
+    }
+
+    #[test]
+    fn difference_mode_names() {
+        for (mode, name) in [(KeepGap, "keep-gap"), (MatchDimmest, "match-dimmest")] {
+            assert_eq!(mode.as_str(), name);
+            assert_eq!(name.parse::<DifferenceMode>(), Ok(mode));
+            assert_eq!(serde_json::to_value(mode).unwrap(), serde_json::json!(name));
+            assert_eq!(serde_json::from_value::<DifferenceMode>(serde_json::json!(name)).unwrap(), mode);
+        }
+        assert_eq!(DifferenceMode::default(), KeepGap);
+        for bad in ["", "KeepGap", "keep_gap", "Keep-Gap", "match"] {
+            assert_eq!(bad.parse::<DifferenceMode>(), Err(UnknownDifferenceMode(bad.to_string())));
+            assert!(serde_json::from_value::<DifferenceMode>(serde_json::json!(bad)).is_err());
+        }
     }
 }
