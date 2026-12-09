@@ -272,6 +272,7 @@ dependencies = [
  "base64",
  "bitflags",
  "futures-util",
+ "rustix",
  "serde",
  "serde_json",
  "tempfile",

@@ -2,7 +2,7 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use kuantum::plasma::wayland::WaylandPlasma;
-use kuantum::plasma::{Plasma, PlasmaError, PlasmaScreen};
+use kuantum::plasma::{OutputChange, Plasma, PlasmaError, PlasmaScreen};
 use kuantum::{dbus, log, plasma, state};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
@@ -11,8 +11,11 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 #[tokio::main]
 async fn main() -> ExitCode {
     log::init();
-    if std::env::args().nth(1).as_deref() == Some("--screens") {
-        return print_screens().await;
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.first().map(String::as_str) {
+        Some("--screens") => return print_screens().await,
+        Some("--apply") => return apply(&args[1..]).await,
+        _ => {}
     }
     tracing::info!("Kuantum {} starting", env!("CARGO_PKG_VERSION"));
 
@@ -93,6 +96,36 @@ async fn print_screens() -> ExitCode {
             ExitCode::FAILURE
         }
     }
+}
+
+/// `kuantum --apply <output> <brightness|sdr|peak|hdr|ddc-ci> <value>`:
+/// applies one change and prints the result, for checks by hand.
+async fn apply(args: &[String]) -> ExitCode {
+    let [output, what, value] = args else {
+        tracing::error!("usage: kuantum --apply <output> <brightness|sdr|peak|hdr|ddc-ci> <value>");
+        return ExitCode::FAILURE;
+    };
+    let change = match OutputChange::parse(what, value) {
+        Ok(change) => change,
+        Err(err) => {
+            tracing::error!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let plasma = match WaylandPlasma::connect().await {
+        Ok(plasma) => plasma,
+        Err(err) => {
+            tracing::error!("{err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let result = plasma.apply(output, change).await.unwrap_or(Err(PlasmaError::Gone));
+    let line = match &result {
+        Ok(()) => format!("applied {change:?} to {output}"),
+        Err(err) => err.to_string(),
+    };
+    let written = writeln!(std::io::stdout(), "{line}");
+    if result.is_ok() && written.is_ok() { ExitCode::SUCCESS } else { ExitCode::FAILURE }
 }
 
 fn stopping() -> ExitCode {
