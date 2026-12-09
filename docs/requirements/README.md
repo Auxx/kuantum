@@ -1,6 +1,6 @@
 # Requirements
 
-> Status: **Draft**
+> Status: **Approved** (owner, 2026-12-09)
 
 The requirement files in this folder are the source of truth for the
 product's behaviour: where a requirement and any other document disagree, the

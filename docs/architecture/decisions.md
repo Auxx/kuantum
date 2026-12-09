@@ -1,6 +1,6 @@
 # Architecture decisions
 
-> Status: **Draft**
+> Status: **Approved** (owner, 2026-12-09)
 
 This document records product and technical decisions that shape the
 architecture but are not yet written up as requirements. Each decision will

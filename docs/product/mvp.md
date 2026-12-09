@@ -1,6 +1,6 @@
 # MVP
 
-> Status: **Draft**; not yet approved by the owner
+> Status: **Approved** (owner, 2026-12-09)
 
 This document defines the **minimum viable product (MVP)**: the smallest release
 of the product that delivers the core promise of the [vision](vision.md) to one

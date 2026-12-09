@@ -1,6 +1,6 @@
 # Glossary
 
-> Status: **Draft**
+> Status: **Approved** (owner, 2026-12-09)
 
 This glossary defines the terms used in the product's documentation, code and
 UI. Where a word has more than one common meaning, the glossary picks one and

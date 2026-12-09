@@ -1,6 +1,6 @@
 # Architecture overview
 
-> Status: **Draft**
+> Status: **Approved** (owner, 2026-12-09)
 
 This is the entry point to the product's architecture. It builds on the
 [product vision](../product/vision.md), the [requirements](../requirements/),

@@ -1,6 +1,6 @@
 # Non-functional requirements
 
-> Status: **Draft**
+> Status: **Approved** (owner, 2026-12-09)
 
 This document records the non-functional requirements (NFRs) and architecture
 drivers of the product: scale, performance, storage, backup, upgrades, secrets,

@@ -1,6 +1,6 @@
 # Product vision
 
-> Status: **Draft**
+> Status: **Approved** (owner, 2026-12-09)
 
 This document describes the product's purpose, its users, its goals and its
 long-term direction. Requirements, the MVP and the architecture build on it.
