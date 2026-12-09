@@ -1,0 +1,11 @@
+[package]
+name = "ddc-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Throwaway spike for plan 02: not part of the kuantum crate's workspace.
+[workspace]
+
+[build-dependencies]
+pkg-config = "0.3"
