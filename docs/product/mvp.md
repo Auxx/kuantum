@@ -202,10 +202,11 @@ units), as in the [mockup](#popup-mockup).
 
 - One slider, **All monitors**, with a brightness icon and the level shown
   as a number. (Owner decision, 2026-12-09.)
-- It follows the difference mode (area 3): with **Keep the gap** it shows
-  the average level of all screens, and dragging moves every screen by the
-  distance dragged, measured from the levels when the drag started and
-  clamped to 0–100 per screen, so dragging to an end and back restores the
+- It follows the difference mode (area 1,
+  [REQ-MON-005](../requirements/monitors.md#req-mon-005-difference-mode)):
+  with **Keep the gap** it shows the average level of all screens, and
+  dragging moves every screen by the distance dragged, measured from the
+  levels when the drag started and clamped to 0–100 per screen, so dragging to an end and back restores the
   balance. With **Match the dimmest** it shows the lowest level, and dragging
   sets every screen to the slider's level. (Owner decision for following the
   mode, 2026-12-09; the drag details are my call.)
@@ -278,21 +279,12 @@ Simple mode                  Advanced mode               Left expanded
                                                           └─────────────────────────┘
 ```
 
-### 3. Keys, scrolling and difference mode ([REQ-IN](../requirements/input.md))
+### 3. Keys and scrolling ([REQ-IN](../requirements/input.md))
 
-**Difference mode.** (Owner decision, 2026-12-09.)
-
-- A setting (area 4) decides how the All monitors slider, the brightness
-  keys and scrolling on the tray icon treat screens at different levels:
-  - **Keep the gap** (the default): every screen moves by the same step and
-    keeps its distance from the others. A screen that reaches 0 or 100
-    stops there while the others keep moving; the gap it loses is not
-    remembered. _(My call for not remembering.)_
-  - **Match the dimmest**: every screen is set to the lowest level among
-    them, moved by the step. One key press does both: Left 30 and Right 60
-    become 35 and 35 with Brightness Up, 25 and 25 with Brightness Down.
-- Levels, not raw values, are compared, so screens with different ranges
-  match by slider position. _(My call.)_
+**Difference mode.** See
+[REQ-MON-005](../requirements/monitors.md#req-mon-005-difference-mode): it
+moved to area 1, because the All monitors slider (area 2) needs it before
+the keys exist. The keys and scrolling below go through it.
 
 **Brightness keys.** (Owner decision, 2026-12-09.)
 
@@ -373,8 +365,8 @@ Monitors
   goes back to where it was. It works the same on screens without DDC/CI.
   _(My call.)_
 - **Minimum** and **Maximum**: whole numbers, 0 ≤ minimum < maximum ≤ 100.
-- **Difference mode** (area 3): the two choices, **Keep the gap** by
-  default.
+- **Difference mode** (area 1, REQ-MON-005): the two choices, **Keep the
+  gap** by default.
 - A screen's settings (name, range, chosen pairing) are kept by output
   name, so they survive restarts. A monitor moved to another port starts
   with defaults. _(My call.)_
@@ -494,7 +486,7 @@ owner reviews it before that area is built. _(My call.)_
 | Area                        | Status      | Notes |
 | --------------------------- | ----------- | ----- |
 | 0. Technical checks         | Done        | Plasma output, libddcutil and Plasma's desktop services checked; the owner reads the three reports before step 1 |
-| 1. Screens and DDC/CI       | Not started |       |
+| 1. Screens and DDC/CI       | In progress | Requirements written |
 | 2. Popup                    | Not started |       |
 | 3. Keys and scrolling       | Not started |       |
 | 4. Settings                 | Not started |       |

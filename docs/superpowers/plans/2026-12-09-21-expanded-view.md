@@ -23,7 +23,9 @@ built from `LevelSlider`s and a `CheckBox`.
 - The shared constraints of [the index](2026-12-09-00-mvp-roadmap.md) apply.
 - Requests: `SetSoftwareBrightness(s output, i percent)` →
   `Brightness(percent)` (0–100, no range applied); `SetHdrPeak(s, i nits)`
-  → `PeakOverride(Some(nits))`; `SetHdrNormal(s, i nits)` →
+  → `PeakOverride(Some(nits))`, preceded by `SdrBrightness(nits)` when
+  the current HDR normal brightness is above the new peak (AC-MON-007.4);
+  `SetHdrNormal(s, i nits)` →
   `SdrBrightness(nits)`; `SetHdr(s, b)` → `Hdr(b)`.
 - Refusals (text exact): software on a `ddcci` screen is allowed; HDR
   requests on a screen without HDR → "<output> doesn't support HDR"; peak or
@@ -48,8 +50,9 @@ built from `LevelSlider`s and a `CheckBox`.
 
 - **Toggling HDR** reshapes the expanded view (sliders appear/disappear)
   without collapsing it → manual step.
-- **HDR peak below HDR normal** → whatever rule report § 3 found is a
-  refusal text here, or the ranges prevent it.
+- **HDR peak below HDR normal** → `SetHdrPeak` also lowers HDR normal
+  brightness to the new peak (AC-MON-007.4) → test
+  `ac_mon_007_4_peak_below_normal_lowers_normal`.
 - **A Plasma refusal** (e.g. HDR on a monitor that can't) → `callFailed`
   shows the text inline under the control for 5 s _(plan's call)_.
 - **The Software slider on a `ddcci` screen in SDR with Plasma's DDC/CI

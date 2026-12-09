@@ -98,45 +98,25 @@ settings when they change, not at exit, so nothing is lost (NF-3.4).
 ## A-1: Interfaces
 
 **D-Bus interface** `org.hexmode.Kuantum1` at `/org/hexmode/Kuantum` on
-the session bus. _(My call: the shape; the builder settles names and types
-in REQ-MON.)_
+the session bus. Its names, signatures and the state document's fields are
+fixed in [REQ-MON-008](../requirements/monitors.md#req-mon-008-service-interface),
+which is the source of truth; this is only the outline.
 
 - Properties: `Version` (s), `InterfaceVersion` (u).
 - `GetState() → s`: the whole state as JSON. Signal `StateChanged(s)` with
   the same document whenever anything in it changes.
-- Requests: `SetAllLevel(i)`, `SetLevel(s screen, i)`,
-  `SetSoftwareBrightness(s, i)`, `SetHdrPeak(s, i)`, `SetHdrNormal(s, i)`,
-  `SetHdr(s, b)`, `Refresh()`, `Identify(s)`, and the settings:
-  `SetName(s, s)`, `SetRange(s, i, i)`, `SetPairing(s, s display)`,
-  `SetDifferenceMode(s)`, `SetPlasmaDdcCi(b)`, `SetOwnKeys(b)`. A request
-  the service refuses (invalid range, unknown screen) returns a D-Bus error
-  with a readable message.
+- Requests: the levels (`SetLevel`, `BeginAllDrag`, `SetAllLevel`, `Step`,
+  `Refresh`), Plasma's per-screen controls (`SetSoftwareBrightness`,
+  `SetHdrPeak`, `SetHdrNormal`, `SetHdr`), and the settings (`SetName`,
+  `SetRange`, `SetPairing`, `Identify`, `SetDifferenceMode`,
+  `SetPlasmaDdcCi`, `SetOwnKeys`). A request the service refuses returns a
+  D-Bus error with a readable message and changes nothing.
 
-**State document**, in outline:
-
-```json
-{
-  "version": "0.1.0",
-  "differenceMode": "keepGap",
-  "ownKeys": true,
-  "plasmaDdcCi": true,
-  "screens": [
-    {
-      "output": "DP-2", "name": "Left", "defaultName": "HKC S2741LM (DP-2)",
-      "kind": "ddcci", "detecting": false, "warning": null,
-      "level": 30, "range": [10, 80],
-      "display": { "id": "i2c-8", "label": "DDC/CI on i2c-8 (HKC S2741LM)" },
-      "software": 100,
-      "hdr": { "supported": true, "on": true, "peak": 600, "normal": 203,
-               "peakRange": [0, 0], "normalRange": [0, 0] }
-    }
-  ],
-  "displays": [ { "id": "i2c-8", "label": "DDC/CI on i2c-8 (HKC S2741LM)" } ]
-}
-```
-
-`kind` is `ddcci`, `backlight` or `software`. The HDR ranges are filled in
-from the HDR Calibration tool's (MVP area 1).
+**State document**, in outline: the version, the difference mode, the two
+KDE Integration settings and the All monitors level; one entry per screen
+(output name, screen name, kind, detecting, warning, level, range, paired
+display, software brightness, HDR values and ranges); and the usable DDC/CI
+displays.
 
 **Settings file** `$XDG_CONFIG_HOME/kuantum/config.toml`: the difference
 mode, the two KDE Integration settings, Plasma's saved brightness keys, and
