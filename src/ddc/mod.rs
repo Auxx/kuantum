@@ -8,6 +8,7 @@
 pub mod fake;
 mod ffi;
 pub mod libddcutil;
+pub mod worker;
 
 use std::fmt;
 
