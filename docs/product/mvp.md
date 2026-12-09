@@ -489,7 +489,7 @@ owner reviews it before that area is built. _(My call.)_
 
 | Area                        | Status      | Notes |
 | --------------------------- | ----------- | ----- |
-| 0. Technical checks         | Not started |       |
+| 0. Technical checks         | In progress | Plasma output checked |
 | 1. Screens and DDC/CI       | Not started |       |
 | 2. Popup                    | Not started |       |
 | 3. Keys and scrolling       | Not started |       |
@@ -518,8 +518,10 @@ Update this section in the same change that implements any part of the MVP.
 - **Plasma and Kuantum both driving DDC/CI in SDR.** While Plasma's DDC/CI
   switch is on (the default) and HDR is off, Plasma changes the hardware
   brightness when its own brightness changes, which includes Kuantum's
-  Software brightness slider and idle dimming. _Handling:_ the KDE
-  Integration switch; the README explains when to turn it off.
+  Software brightness slider and idle dimming, and when HDR is turned off
+  (technical checks § 1). _Handling:_ the KDE Integration switch; the
+  README explains when to turn it off; after turning HDR off Kuantum
+  re-sends its own DDC/CI level (plan 21).
 - **Brightness keys after uninstalling or when the service is down.** The
   keys stay with Kuantum's component; with the service gone they do
   nothing. _Handling:_ the README's uninstall step; D-Bus activation

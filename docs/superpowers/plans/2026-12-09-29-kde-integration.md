@@ -26,6 +26,11 @@ known; `SetOwnKeys` exists (plan 25). Widget: `ConfigKdeIntegration.qml`;
   is returned (the others stay applied, and the document shows the real
   state). The document's `plasmaDdcCi` is already Plasma's live state
   (plan 15).
+- KWin resets a screen's `brightness` to 3000 (30%) when its DDC/CI switch
+  is turned back on while HDR is on (report § 1). `SetPlasmaDdcCi(true)`
+  therefore remembers each screen's software brightness before and sends
+  `Brightness` with it after the switch applied; test
+  `ddc_ci_on_restores_software_brightness`.
 - `DdcCiAllowed` is sent **only** from this request (REQ-SET-007.4): a grep
   for `DdcCiAllowed` in `src/` finds the enum, the Wayland mapping, the fake
   and this one call site.

@@ -1,0 +1,14 @@
+[package]
+name = "plasma-output-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+# Throwaway spike for plan 01: not part of the kuantum crate's workspace.
+[workspace]
+
+[dependencies]
+wayland-client = "0.31"
+wayland-backend = "0.3"
+wayland-scanner = "0.31"
+bitflags = "2"

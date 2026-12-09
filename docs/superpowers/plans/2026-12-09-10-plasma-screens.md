@@ -29,9 +29,13 @@ XML from plan 01 copied to `protocols/`, `tokio` watch.
 - The shared constraints of [the index](2026-12-09-00-mvp-roadmap.md) apply.
 - Bind each global at `min(offered, highest the vendored XML knows)`; log
   the versions bound.
+- Devices are not globals: bind `kde_output_device_registry_v2` (v21 or
+  higher; lower is a protocol error) and take each `kde_output_device_v2`
+  from its `output` event, which also announces screens connected later. A
+  device's `removed` event drops it (report § 1).
 - Only enabled outputs are screens. Screens are sorted by output name.
 - `brightness_percent`: Plasma's brightness converted to whole percent as
-  report § 1 records (if the protocol unit is 0–10000: `round(v / 100)`).
+  report § 1 records: the protocol unit is 0–10000, so `round(v / 100)`.
   `None` when the output has no brightness capability.
 - `edid::hash(edid: &[u8]) -> String`: 64-bit FNV-1a of the bytes as 16
   lowercase hex digits; an empty EDID hashes to `""`.
