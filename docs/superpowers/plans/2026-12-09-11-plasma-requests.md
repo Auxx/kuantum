@@ -28,6 +28,9 @@ time in order. `FakePlasma` records changes and applies them to its screens.
   `SdrBrightness(nits)`, `PeakOverride(Option<nits>)` (`None` clears it),
   `Hdr(bool)`, `DdcCiAllowed(bool)`. Conversion to the protocol's unit is
   the inverse of plan 10's.
+- KWin doesn't check ranges and saves whatever it gets (report § 1):
+  brightness is clamped to 0–100 before conversion, and nits outside the
+  ranges report § 3 records resolve to `Refused` without touching Wayland.
 - A change for an output that doesn't exist resolves to
   `PlasmaError::Refused("no screen <name>")` without touching Wayland.
 - A `failed` configuration resolves to `Refused` with Plasma's reason if it

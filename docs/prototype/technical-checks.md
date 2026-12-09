@@ -102,3 +102,75 @@ Notes:
 - The XML still says `brightness` is "only supported / meaningful while HDR
   is active"; section "Changes" below records what KWin 6.8.4 does with it
   in SDR.
+
+### Changes
+
+`plasma-output-spike set <output> <what> <value>` creates one
+`kde_output_configuration_v2`, makes one request, calls `apply`, waits for
+`applied` or `failed`, holds the change for 3 s, then puts the old value
+back the same way. Each change was made on `DP-3` (and the DDC/CI switch also
+on `DP-2`), once with HDR on and once with HDR off, reading the monitor's
+own brightness with `ddcutil -b 9 getvcp 10` before, during and after, and
+comparing `~/.config/kwinoutputconfig.json` before, 1 s after the change and
+after the restore. Every run ended with the old values back; after the last
+run `kwinoutputconfig.json` was identical to its copy taken before the
+first, and both monitors were back in HDR.
+
+The visible effect was not watched in this run (the spike was run by the
+agent, not at the screen). The "Effect" column records what the
+protocol and DDC/CI reported; the owner confirms the visible part at the
+plan 01–03 review.
+
+| Request (since)                          | Value sent                    | HDR on        | HDR off       | Saved by KWin                                             | Effect, as read back                                                                                         | `applied` after |
+| ---------------------------------------- | ----------------------------- | ------------- | ------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------ | --------------- |
+| `set_brightness` (v9)                    | 0–10000 (5000)                | applied       | applied       | yes, at once: `brightness` 0.0–1.0 (0.5)                  | HDR on: software dimming only, DDC/CI unchanged (40). HDR off, Plasma's DDC/CI switch on: **KWin wrote DDC/CI** (VCP 10: 100 → 50). HDR off, switch off: DDC/CI unchanged (100), so software dimming | 3–4 ms (29 ms on the first change of a run) |
+| `set_sdr_brightness` (v4)                | nits (400)                    | applied       | applied       | yes: `sdrBrightness`                                      | Value reported back; DDC/CI unchanged. With HDR off it is only stored for the next time HDR is on             | 3–5 ms          |
+| `set_brightness_overrides` (v7), peak    | nits (600), others kept as −1 | applied       | applied       | yes: `maxPeakBrightnessOverride`                          | Value reported back; DDC/CI unchanged; with HDR off only stored                                               | 3–5 ms          |
+| `set_brightness_overrides` (v7), clear   | −1                            | applied       | applied       | yes: `maxPeakBrightnessOverride` **removed** from the file | Override −1 reported; `brightness_metadata` (1405) still sent                                                | 3–4 ms          |
+| `set_high_dynamic_range` (v4)            | 0 / 1                         | off: applied  | on: applied   | yes: `highDynamicRange`                                   | Other values kept (SDR brightness, overrides, brightness). **HDR off: KWin wrote its `brightness` to the monitor over DDC/CI** (VCP 10: 40 → 100, from `brightness` 10000). HDR on: VCP 10 read 100 after 1 s and 40 after 3 s (what set it back was not found) | 6–10 ms         |
+| `set_ddc_ci_allowed` (v14)               | 0 / 1                         | applied       | applied       | yes: `allowDdcCi`, and KWin flips `allowSdrSoftwareBrightness` the other way | Off: nothing visible changes in either mode. **On again with HDR on: KWin also reset `brightness` to 3000** (0.3, saved), on `DP-3` and `DP-2` alike. On again with HDR off: nothing else changed | 3–4 ms          |
+
+Out of range and refused:
+
+- **KWin doesn't check ranges.** `set_brightness` 20000 applied and was
+  saved as `brightness: 2`; `set_sdr_brightness` 100000 applied and was
+  saved. Both were put back.
+- **A `failed` configuration**, provoked with a peak override of 0:
+  `failure_reason` "Invalid peak brightness override requested", then
+  `failed`, within 25 µs, nothing changed. HDR on a screen that can't
+  wasn't tried: both monitors support HDR.
+- The device sends the changed events and `done` before or with `applied`,
+  so a client has the new state when `applied` arrives.
+
+### Consequences
+
+- **D-3.1 holds.** Every request Kuantum needs exists in KWin 6.8.4,
+  applies in a few milliseconds and reports the new value back.
+- **Devices come from a registry (plan 10).** Bind
+  `kde_output_device_registry_v2` (v21 or higher) and take devices from its
+  `output` events; a device's `removed` event means the screen is gone.
+  Plan 10's constraints now say so, and that `brightness` is 0–10000.
+- **KWin saves every change.** Each request is written to
+  `kwinoutputconfig.json` at once and outlives the session, as if made in
+  System Settings. Nothing in the MVP assumes otherwise; worth a line in
+  the README (plan 31).
+- **KWin doesn't validate (plan 11).** The conversion clamps `brightness`
+  to 0–10000 and nits to the ranges plan 03 records; peak 0 is refused by
+  KWin, the only refusal seen. Plan 11's constraints now say so.
+- **Turning HDR off overwrites the monitor's DDC/CI brightness (plan 21).**
+  With Plasma's DDC/CI switch on (the default), KWin writes its own
+  `brightness` to the monitor when HDR goes off, replacing the level Kuantum
+  set. Plan 21 now re-sends the screen's DDC/CI level after `Hdr(false)`
+  on a DDC/CI screen with the switch on _(plan's call, for the owner's
+  review)_. This adds a case to the MVP's risk "Plasma and Kuantum both
+  driving DDC/CI in SDR", which now names it.
+- **Turning Plasma's DDC/CI switch back on in HDR resets software
+  brightness to 30% (plan 29).** KDE Integration's switch would dim every
+  HDR screen to 0.3. Plan 29 now puts each screen's `brightness` back after
+  `DdcCiAllowed(true)`.
+- **Identical monitors.** Same EDID and the same serial: only the output
+  name (and KWin's UUID, which follows the output name) tells them apart.
+  Pairing's EDID rule (D-2.4) can't separate them, as the MVP expects; the
+  order rule and Identify do.
+- **Laptop panel.** The protocol doesn't say whether a screen is built in;
+  plan 10 already decides it from the output name (`eDP`, `LVDS`, `DSI`).

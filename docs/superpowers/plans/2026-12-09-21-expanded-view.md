@@ -32,6 +32,11 @@ built from `LevelSlider`s and a `CheckBox`.
   A Plasma refusal returns its text.
 - `software.viaDdcCi`: true when HDR is off, Plasma's DDC/CI switch is on and
   the screen is `ddcci`.
+- After `SetHdr(s, false)` applies on a `ddcci` screen with Plasma's DDC/CI
+  switch on, the engine re-sends the screen's DDC/CI value to its worker:
+  KWin writes its own brightness to the monitor when HDR goes off (report
+  § 1) _(plan's call, from plan 01)_; test
+  `hdr_off_resends_ddc_level`.
 - Controls per kind (REQ-POP-004.1): `ddcci` → **DDC/CI brightness** (the
   main slider, levels) then **Software brightness** (percent);
   `backlight` → **Backlight** (the main slider, levels); `software` →

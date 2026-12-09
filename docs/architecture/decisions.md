@@ -77,7 +77,8 @@ explicitly confirmed; they can be revisited cheaply.
   `plasma-wayland-protocols`. Not `kscreen-doctor` (a process per change, and
   no peak brightness) and not libkscreen (C++). _(My call.)_ Plasma 6.8's
   KWin offers `set_brightness`, `set_sdr_brightness`,
-  `set_brightness_overrides` and `set_ddc_ci_allowed`. (Checked 2026-12-09.)
+  `set_brightness_overrides` and `set_ddc_ci_allowed`. (Checked 2026-12-09;
+  tried on the owner's machine in `docs/prototype/technical-checks.md` § 1.)
 - **D-3.2** By default Kuantum leaves Plasma's DDC/CI switch alone. Plasma
   doesn't use DDC/CI in HDR whatever the switch says, and users in SDR can
   turn it off from KDE Integration. (Owner decision, 2026-12-09.)
