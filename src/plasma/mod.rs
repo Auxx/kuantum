@@ -137,6 +137,39 @@ pub fn screen_from_events(ev: &DeviceEvents) -> Option<PlasmaScreen> {
     })
 }
 
+/// The screens of every device, sorted by output name.
+pub fn screens_from_devices<'a>(devices: impl IntoIterator<Item = &'a DeviceEvents>) -> Vec<PlasmaScreen> {
+    let mut screens: Vec<_> = devices.into_iter().filter_map(screen_from_events).collect();
+    screens.sort_by(|a, b| a.output.cmp(&b.output));
+    screens
+}
+
+/// Why Plasma can't be reached or refused a change.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PlasmaError {
+    /// No Wayland compositor to connect to.
+    NoCompositor(String),
+    /// The compositor doesn't offer a protocol Kuantum needs.
+    ProtocolMissing(&'static str),
+    /// Plasma refused a change, with its reason.
+    Refused(String),
+    /// The connection to the compositor is gone.
+    Gone,
+}
+
+impl std::fmt::Display for PlasmaError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            PlasmaError::NoCompositor(err) => write!(f, "cannot connect to the Wayland compositor: {err}"),
+            PlasmaError::ProtocolMissing(what) => write!(f, "the compositor doesn't offer {what}; is this Plasma?"),
+            PlasmaError::Refused(reason) => write!(f, "Plasma refused the change: {reason}"),
+            PlasmaError::Gone => write!(f, "lost the connection to the Wayland compositor"),
+        }
+    }
+}
+
+impl std::error::Error for PlasmaError {}
+
 /// Plasma's screens, as the engine sees them.
 pub trait Plasma: Send + Sync + 'static {
     /// The screens, sorted by output name; updated on every change.
@@ -277,6 +310,23 @@ mod tests {
         assert_eq!(a.edid_hash, b.edid_hash);
         assert_ne!(a.output, b.output);
         assert_ne!(a, b);
+    }
+
+    #[test]
+    fn screens_are_sorted_and_enabled_only() {
+        let named = |name: &str| DeviceEvents { name: Some(name.to_owned()), ..dp2() };
+        let devices =
+            [named("HDMI-A-1"), named("DP-3"), DeviceEvents { enabled: Some(0), ..named("DP-1") }, named("DP-2")];
+        let outputs: Vec<_> = screens_from_devices(&devices).into_iter().map(|s| s.output).collect();
+        assert_eq!(outputs, ["DP-2", "DP-3", "HDMI-A-1"]);
+    }
+
+    #[test]
+    fn errors_read_well() {
+        assert_eq!(
+            PlasmaError::ProtocolMissing("kde_output_device_registry_v2").to_string(),
+            "the compositor doesn't offer kde_output_device_registry_v2; is this Plasma?"
+        );
     }
 
     #[test]

@@ -1,5 +1,8 @@
+use std::io::Write as _;
 use std::process::ExitCode;
 
+use kuantum::plasma::wayland::WaylandPlasma;
+use kuantum::plasma::{Plasma, PlasmaScreen};
 use kuantum::{dbus, log, state};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
@@ -8,6 +11,9 @@ use zbus::fdo::{RequestNameFlags, RequestNameReply};
 #[tokio::main]
 async fn main() -> ExitCode {
     log::init();
+    if std::env::args().nth(1).as_deref() == Some("--screens") {
+        return print_screens().await;
+    }
     tracing::info!("Kuantum {} starting", env!("CARGO_PKG_VERSION"));
 
     // Caught from the start, so a stop during startup still exits cleanly.
@@ -16,6 +22,19 @@ async fn main() -> ExitCode {
         Err(err) => {
             tracing::error!("cannot catch stop signals: {err}");
             return ExitCode::FAILURE;
+        }
+    };
+
+    // Without Plasma the service still runs, with no screens.
+    let _plasma = match tokio::task::spawn_blocking(WaylandPlasma::connect).await {
+        Ok(Ok(plasma)) => Some(plasma),
+        Ok(Err(err)) => {
+            tracing::error!("{err}");
+            None
+        }
+        Err(err) => {
+            tracing::error!("cannot read Plasma's screens: {err}");
+            None
         }
     };
 
@@ -40,6 +59,31 @@ async fn main() -> ExitCode {
         }
         _ = term.recv() => stopping(),
         _ = int.recv() => stopping(),
+    }
+}
+
+/// `kuantum --screens`: Plasma's screens as JSON on stdout, for checks
+/// by hand.
+async fn print_screens() -> ExitCode {
+    let plasma = match tokio::task::spawn_blocking(WaylandPlasma::connect).await {
+        Ok(Ok(plasma)) => plasma,
+        Ok(Err(err)) => {
+            tracing::error!("{err}");
+            return ExitCode::FAILURE;
+        }
+        Err(err) => {
+            tracing::error!("cannot read Plasma's screens: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let screens: Vec<PlasmaScreen> = plasma.screens().borrow().clone();
+    let json = serde_json::to_string_pretty(&screens).unwrap_or_else(|err| format!("{{\"error\": \"{err}\"}}"));
+    match writeln!(std::io::stdout(), "{json}") {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            tracing::error!("cannot write the screens: {err}");
+            ExitCode::FAILURE
+        }
     }
 }
 
