@@ -68,7 +68,7 @@ commands. The spec carrier's writer also adds a `%changelog` entry.
 
 - [ ] **Step 1: Write the failing tests**: `ac_rel_003_1_bump_parts`
       (0.1.0 → 1.0.0 / 0.2.0 / 0.1.1; 0.9.9 minor → 0.10.0);
-      `ac_rel_003_1_refuses_other_branch`; `refuses_dirty_tree`;
+      `ac_rel_003_2_refuses_other_branch`; `refuses_dirty_tree`;
       `refuses_behind_origin`; `refuses_existing_tag`;
       `refuses_existing_branch`; `refuses_without_gh_unless_no_pr`;
       `metainfo_release_added_first`; `spec_changelog_entry`.
