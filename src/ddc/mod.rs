@@ -6,6 +6,8 @@
 //! the async runtime.
 
 pub mod fake;
+mod ffi;
+pub mod libddcutil;
 
 use std::fmt;
 
