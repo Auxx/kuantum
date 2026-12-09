@@ -2,8 +2,9 @@
 //! (D-2.1, AC-MON-002.1).
 
 use std::ffi::{CStr, c_char};
+use std::path::Path;
 use std::ptr;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 use super::ffi::{self, DDCA_Display_Handle, DDCA_Display_Ref, DDCA_Status};
 use super::{DdcBackend, DdcDisplay, DdcError, DdcHandle, connector_from_drm};
@@ -13,13 +14,20 @@ use crate::edid;
 const BRIGHTNESS: u8 = 0x10;
 
 /// Quiet, independent of the user's `ddcutilrc`, and as fast as the
-/// default (report § 2).
-const INIT_OPTIONS: &CStr = c"--enable-dynamic-sleep --syslog NEVER";
+/// default (report § 2). Without `--disable-early-permission-checks`, one
+/// `/dev/i2c-N` the user can't open fails the whole init, and every
+/// display with it; with it, that bus is only left out of the list
+/// (`log_permission_problems` says why).
+const INIT_OPTIONS: &CStr = c"--enable-dynamic-sleep --syslog NEVER --disable-early-permission-checks";
 
 /// libddcutil, initialised by the first `detect`. There is only ever one
 /// (`get`), so it can't be initialised twice.
 pub struct LibDdcutil {
     detected: Mutex<Detected>,
+    /// Counts detections. `ddca_redetect_displays` closes every handle, so
+    /// a `Handle` from an earlier detection refuses calls; `detect` holds
+    /// the write lock, each handle call the read lock.
+    generation: RwLock<u64>,
 }
 
 #[derive(Default)]
@@ -44,7 +52,7 @@ impl LibDdcutil {
     /// The one instance. Doesn't initialise libddcutil: the first `detect`
     /// does, as initialising detects displays (NF-1.4).
     pub fn get() -> Arc<LibDdcutil> {
-        INSTANCE.get_or_init(|| Arc::new(LibDdcutil { detected: Mutex::default() })).clone()
+        INSTANCE.get_or_init(|| Arc::new(LibDdcutil { detected: Mutex::default(), generation: RwLock::new(0) })).clone()
     }
 
     /// libddcutil's version, e.g. `3.0.2`.
@@ -147,7 +155,11 @@ impl LibDdcutil {
             let status = unsafe { ffi::ddca_validate_display_ref(info.dref, true) };
             Err(check(status).err().unwrap_or_else(|| DdcError::NoReply(String::from("listed as invalid"))).on_bus(bus))
         } else {
-            open_ref(bus, info.dref).and_then(|mut handle| handle.read_brightness())
+            open_ref(bus, info.dref).and_then(|raw| {
+                let read = raw.read();
+                raw.close();
+                read
+            })
         };
         match read {
             Ok((current, max)) => {
@@ -171,6 +183,11 @@ impl LibDdcutil {
 impl DdcBackend for LibDdcutil {
     fn detect(&self) -> Vec<DdcDisplay> {
         let mut detected = self.detected.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        // Waits for handle calls in flight; every handle opened before is
+        // stale from here on.
+        let mut generation = self.generation.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        *generation = generation.wrapping_add(1);
+        log_permission_problems(Path::new("/sys"));
         let listed = Self::init_or_redetect(&mut detected).and_then(|()| Self::list(&mut detected));
         match listed {
             Ok(displays) => displays,
@@ -186,56 +203,134 @@ impl DdcBackend for LibDdcutil {
         let Some((_, dref)) = detected.refs.iter().find(|(b, _)| *b == bus) else {
             return Err(DdcError::NoReply(format!("no display on /dev/i2c-{bus}")));
         };
-        Ok(Box::new(open_ref(bus, dref.0)?))
+        let generation = *self.generation.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let raw = open_ref(bus, dref.0)?;
+        Ok(Box::new(Handle { lib: LibDdcutil::get(), generation, raw }))
     }
 }
 
-/// An open display, closed on drop.
-struct Handle {
+/// A display handle as libddcutil gives it, valid until it is closed or
+/// the next redetect.
+struct Raw {
     bus: u32,
     dh: DDCA_Display_Handle,
 }
 
-// SAFETY: libddcutil accepts a handle from a thread other than the one that
-// opened it (report § 2), and `Handle` is never shared, only moved.
-unsafe impl Send for Handle {}
-
-fn open_ref(bus: u32, dref: DDCA_Display_Ref) -> Result<Handle, DdcError> {
+fn open_ref(bus: u32, dref: DDCA_Display_Ref) -> Result<Raw, DdcError> {
     let mut dh: DDCA_Display_Handle = ptr::null_mut();
     // SAFETY: `dref` comes from the current detection (callers hold the
-    // lock or are inside `list`); `dh` is a valid out pointer.
+    // `detected` lock); `dh` is a valid out pointer.
     let status = unsafe { ffi::ddca_open_display2(dref, false, &mut dh) };
     check(status).map_err(|err| err.on_bus(bus))?;
-    Ok(Handle { bus, dh })
+    Ok(Raw { bus, dh })
 }
 
-impl DdcHandle for Handle {
-    fn read_brightness(&mut self) -> Result<(u16, u16), DdcError> {
+impl Raw {
+    /// Callers make sure `dh` is still open (no redetect since the open).
+    fn read(&self) -> Result<(u16, u16), DdcError> {
         let mut value = ffi::DDCA_Non_Table_Vcp_Value::default();
-        // SAFETY: `dh` is open until drop; `value` is a valid out pointer.
+        // SAFETY: `dh` is open (the caller's promise); `value` is a valid
+        // out pointer.
         let status = unsafe { ffi::ddca_get_non_table_vcp_value(self.dh, BRIGHTNESS, &mut value) };
         check(status).map_err(|err| err.on_bus(self.bus))?;
         Ok(brightness_of(value))
     }
 
-    fn write_brightness(&mut self, value: u16) -> Result<(), DdcError> {
+    /// Callers make sure `dh` is still open.
+    fn write(&self, value: u16) -> Result<(), DdcError> {
         let [hi, lo] = value.to_be_bytes();
-        // SAFETY: plain calls; `dh` is open until drop. Verification is
-        // per thread, so it's turned off in the thread that writes (D-2.3).
+        // SAFETY: `dh` is open (the caller's promise). Verification is per
+        // thread, so it's turned off in the thread that writes (D-2.3).
         let status = unsafe {
             ffi::ddca_enable_verify(false);
             ffi::ddca_set_non_table_vcp_value(self.dh, BRIGHTNESS, hi, lo)
         };
         check(status).map_err(|err| err.on_bus(self.bus))
     }
+
+    /// Callers make sure `dh` is still open; it is closed once, here.
+    fn close(self) {
+        // SAFETY: `dh` is open (the caller's promise) and `self` is
+        // consumed, so it isn't closed twice.
+        let status = unsafe { ffi::ddca_close_display(self.dh) };
+        if let Err(err) = check(status) {
+            tracing::debug!("closing /dev/i2c-{}: {err}", self.bus);
+        }
+    }
+}
+
+/// An open display, closed on drop. After a redetect it refuses every
+/// call, and its drop closes nothing: libddcutil has closed it already.
+struct Handle {
+    lib: Arc<LibDdcutil>,
+    /// The detection it was opened in.
+    generation: u64,
+    raw: Raw,
+}
+
+// SAFETY: libddcutil accepts a handle from a thread other than the one that
+// opened it (report § 2), and `Handle` is never shared, only moved; calls
+// on it hold `generation`'s read lock, so none overlaps a redetect.
+unsafe impl Send for Handle {}
+
+impl Handle {
+    /// Runs `f` on the raw handle unless a redetect closed it.
+    fn fresh<T>(&self, f: impl FnOnce(&Raw) -> Result<T, DdcError>) -> Result<T, DdcError> {
+        let generation = self.lib.generation.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *generation != self.generation {
+            return Err(DdcError::NoReply(format!("/dev/i2c-{}: displays were detected again", self.raw.bus)));
+        }
+        f(&self.raw)
+    }
+}
+
+impl DdcHandle for Handle {
+    fn read_brightness(&mut self) -> Result<(u16, u16), DdcError> {
+        self.fresh(Raw::read)
+    }
+
+    fn write_brightness(&mut self, value: u16) -> Result<(), DdcError> {
+        self.fresh(|raw| raw.write(value))
+    }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: `dh` was opened by `open_ref` and is closed only here.
-        let status = unsafe { ffi::ddca_close_display(self.dh) };
-        if let Err(err) = check(status) {
-            tracing::debug!("closing /dev/i2c-{}: {err}", self.bus);
+        let generation = self.lib.generation.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if *generation == self.generation {
+            Raw { bus: self.raw.bus, dh: self.raw.dh }.close();
+        }
+    }
+}
+
+/// The buses of display adapters (a PCI display controller, class
+/// `0x03…`, among the bus's ancestors in sysfs): the buses the `ddcutil`
+/// udev rule opens to the user, and the only ones libddcutil looks at.
+fn display_buses(sys: &Path) -> Vec<u32> {
+    let Ok(entries) = std::fs::read_dir(sys.join("class/i2c-dev")) else { return Vec::new() };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let bus = entry.file_name().to_str()?.strip_prefix("i2c-")?.parse().ok()?;
+            let device = std::fs::canonicalize(entry.path().join("device")).ok()?;
+            let is_display = device.ancestors().take_while(|dir| dir.starts_with(sys)).any(|dir| {
+                std::fs::read_to_string(dir.join("class")).is_ok_and(|class| class.trim().starts_with("0x03"))
+            });
+            is_display.then_some(bus)
+        })
+        .collect()
+}
+
+/// Logs each display adapter's bus the user can't read and write: libddcutil
+/// leaves those out of its list without a word (AC-MON-002.5).
+fn log_permission_problems(sys: &Path) {
+    for bus in display_buses(sys) {
+        let path = format!("/dev/i2c-{bus}");
+        let access = rustix::fs::Access::READ_OK | rustix::fs::Access::WRITE_OK;
+        if let Err(err) = rustix::fs::access(path.as_str(), access)
+            && (err == rustix::io::Errno::ACCESS || err == rustix::io::Errno::PERM)
+        {
+            tracing::error!("{}", DdcError::Permission(format!("{path}: {err}")));
         }
     }
 }
@@ -365,6 +460,40 @@ mod tests {
         assert_eq!(c_field(&field(b"S2741LM\0\0\0")), "S2741LM");
         assert_eq!(c_field(&field(b"ABCD")), "ABCD");
         assert_eq!(c_field(&field(b"\0x")), "");
+    }
+
+    #[test]
+    fn stale_handle_refuses_calls() {
+        // A generation the instance never reaches: as if detect ran after
+        // the open. The null handle is never passed to libddcutil.
+        let mut handle =
+            Handle { lib: LibDdcutil::get(), generation: u64::MAX, raw: Raw { bus: 8, dh: ptr::null_mut() } };
+        assert!(matches!(handle.read_brightness(), Err(DdcError::NoReply(_))));
+        assert!(matches!(handle.write_brightness(50), Err(DdcError::NoReply(_))));
+    }
+
+    #[test]
+    fn display_buses_from_sysfs() {
+        use std::fs;
+        use std::os::unix::fs::symlink;
+        let root = tempfile::tempdir().unwrap();
+        let sys = root.path();
+        let gpu = sys.join("devices/pci0000:00/0000:01:00.0");
+        let other = sys.join("devices/pci0000:00/0000:00:15.0");
+        fs::create_dir_all(gpu.join("i2c-8")).unwrap();
+        fs::create_dir_all(gpu.join("i2c-9")).unwrap();
+        fs::create_dir_all(other.join("i2c_designware.0/i2c-0")).unwrap();
+        fs::write(gpu.join("class"), "0x030000\n").unwrap();
+        fs::write(other.join("class"), "0x0c8000\n").unwrap();
+        for (bus, dir) in [(8, gpu.join("i2c-8")), (9, gpu.join("i2c-9")), (0, other.join("i2c_designware.0/i2c-0"))] {
+            let dev = sys.join(format!("class/i2c-dev/i2c-{bus}"));
+            fs::create_dir_all(&dev).unwrap();
+            symlink(&dir, dev.join("device")).unwrap();
+        }
+        let mut buses = display_buses(sys);
+        buses.sort_unstable();
+        assert_eq!(buses, [8, 9]);
+        assert!(display_buses(&sys.join("missing")).is_empty());
     }
 
     #[test]

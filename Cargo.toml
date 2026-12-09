@@ -7,7 +7,7 @@ edition = "2024"
 base64 = "0.22"
 bitflags = "2"
 futures-util = { version = "0.3.34", default-features = false }
-rustix = { version = "1", features = ["event"] }
+rustix = { version = "1", features = ["event", "fs"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "signal", "net"] }
