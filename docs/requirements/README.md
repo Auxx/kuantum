@@ -23,4 +23,4 @@ area.
 | [input.md](input.md)         | Keys, scrolling and difference mode | `REQ-IN`  | Not written yet |
 | [settings.md](settings.md)   | Settings                            | `REQ-SET` | Not written yet |
 | [packages.md](packages.md)   | Packages                            | `REQ-PKG` | Not written yet |
-| [releases.md](releases.md)   | CI and releases                     | `REQ-REL` | Not written yet |
+| [releases.md](releases.md)   | CI and releases                     | `REQ-REL` | Draft           |

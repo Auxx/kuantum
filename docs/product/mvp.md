@@ -499,7 +499,7 @@ owner reviews it before that area is built. _(My call.)_
 | 3. Keys and scrolling       | Not started |       |
 | 4. Settings                 | Not started |       |
 | 5. Packages                 | Not started |       |
-| 6. CI and releases          | Not started |       |
+| 6. CI and releases          | In progress | Requirements written |
 
 ### Keeping it up to date
 

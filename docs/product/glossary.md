@@ -175,6 +175,32 @@ installs the widget system-wide and the service with its D-Bus activation
 file (REQ-PKG). _Avoid_ Fedora package (it is not in Fedora's own
 repositories), repo.
 
+**PR checks**
+: The checks GitHub Actions runs, in a Fedora container, on every pull
+request and every push to `master`: formatting, Clippy, the tests,
+`qmllint` on the widget, building the source RPM and the version check
+(REQ-REL). _Avoid_ CI checks, pipeline, build checks.
+
+**Version check**
+: The release tool's command that fails when the files it lists as
+carrying Kuantum's version disagree with `Cargo.toml`. _Avoid_ version
+lint, version validation.
+
+**Release tool**
+: The command the owner runs to start a release (`cargo xtask release
+<part>`). It bumps the version and opens the release pull request; it never
+pushes to `master`. _Avoid_ release script, bump script.
+
+**Release pull request**
+: The pull request the release tool opens from the branch `release/vX.Y.Z`,
+containing only the version bump. Merging it tags the release. _Avoid_ bump
+PR, version PR.
+
+**Release build**
+: The GitHub Actions workflow that runs for a `v*` tag: it checks the tag
+against the version, publishes the GitHub release with the source tarball
+and starts the Copr build. _Avoid_ release pipeline, release job, deploy.
+
 ## Open questions
 
 None at the moment.
