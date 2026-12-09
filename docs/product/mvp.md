@@ -486,7 +486,7 @@ owner reviews it before that area is built. _(My call.)_
 | Area                        | Status      | Notes |
 | --------------------------- | ----------- | ----- |
 | 0. Technical checks         | Done        | Plasma output, libddcutil and Plasma's desktop services checked; the owner reads the three reports before step 1 |
-| 1. Screens and DDC/CI       | In progress | Requirements written; service skeleton; levels; settings store; Plasma screens |
+| 1. Screens and DDC/CI       | In progress | Requirements written; service skeleton; levels; settings store; Plasma screens; Plasma requests |
 | 2. Popup                    | Not started |       |
 | 3. Keys and scrolling       | Not started |       |
 | 4. Settings                 | Not started |       |
