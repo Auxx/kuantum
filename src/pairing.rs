@@ -130,6 +130,15 @@ pub fn pair(screens: &[ScreenId], displays: &[DisplayId], memory: &BTreeMap<Stri
         }
     }
 
+    // A display that evidence ties to a screen taking no display (a laptop
+    // panel, or the user's "None") goes to no other screen: its unique
+    // bus-found connector, or an EDID only it and that screen have
+    // (AC-MON-001.3, AC-MON-003.1; plan's call).
+    let takes_no_display = |s: &ScreenId| s.is_panel || memory.get(&s.output) == Some(&PairingMemory::NoDisplay);
+    for (d, taken) in taken.iter_mut().enumerate() {
+        *taken = *taken || owner(screens, displays, d).is_some_and(|s| takes_no_display(&screens[s]));
+    }
+
     // Rule 3: the connector, when no other display found reports it.
     for d in 0..displays.len() {
         let Some(connector) = &displays[d].connector else { continue };
@@ -171,6 +180,26 @@ pub fn pair(screens: &[ScreenId], displays: &[DisplayId], memory: &BTreeMap<Stri
         .zip(screens)
         .map(|(p, s)| p.unwrap_or(Pairing { output: s.output.clone(), bus: None, rule: Rule::Unpaired, usable: false }))
         .collect()
+}
+
+/// The screen the evidence names as display `d`'s, among all screens and
+/// displays found: the one its connector names, when no other display
+/// reports that connector; else the one sharing its EDID, when no other
+/// screen or display has it.
+fn owner(screens: &[ScreenId], displays: &[DisplayId], d: usize) -> Option<usize> {
+    let display = &displays[d];
+    if let Some(connector) = &display.connector
+        && displays.iter().filter(|o| o.connector.as_ref() == Some(connector)).count() == 1
+        && let Some(s) = screens.iter().position(|s| s.output == *connector)
+    {
+        return Some(s);
+    }
+    let hash = &display.edid_hash;
+    let same_screens: Vec<usize> = (0..screens.len()).filter(|&s| screens[s].edid_hash == *hash).collect();
+    match same_screens[..] {
+        [s] if !hash.is_empty() && displays.iter().filter(|o| o.edid_hash == *hash).count() == 1 => Some(s),
+        _ => None,
+    }
 }
 
 /// The memory to save for a pairing (AC-MON-003.8): the display's bus and
@@ -315,8 +344,21 @@ mod tests {
         let displays = [display(3, "p", Some("eDP-1"), true)];
         let memory = BTreeMap::from([remembered("eDP-1", 3, "p", true)]);
         let pairings = pair(&screens, &displays, &memory);
-        assert_eq!(summary(&pairings), [("eDP-1", None, Rule::Panel), ("DP-2", Some(3), Rule::Order)]);
+        // The panel's own display goes to no other screen either.
+        assert_eq!(summary(&pairings), [("eDP-1", None, Rule::Panel), ("DP-2", None, Rule::Unpaired)]);
         assert_eq!(pairings[0].bus, None);
+    }
+
+    #[test]
+    fn panel_display_by_edid_goes_to_nobody() {
+        let panel = ScreenId { output: "eDP-1".into(), edid_hash: "p".into(), is_panel: true };
+        let screens = [panel, screen("DP-1", "h"), screen("HDMI-A-1", "h")];
+        let displays = [display(2, "p", None, false), display(5, "h", None, true), display(6, "h", None, true)];
+        let pairings = pair(&screens, &displays, &BTreeMap::new());
+        assert_eq!(
+            summary(&pairings),
+            [("eDP-1", None, Rule::Panel), ("DP-1", Some(5), Rule::Order), ("HDMI-A-1", Some(6), Rule::Order)]
+        );
     }
 
     #[test]
@@ -325,7 +367,26 @@ mod tests {
         let displays = [display(8, "h", Some("DP-2"), true)];
         let memory = BTreeMap::from([("DP-2".to_string(), PairingMemory::NoDisplay)]);
         let pairings = pair(&screens, &displays, &memory);
-        assert_eq!(summary(&pairings), [("DP-2", None, Rule::UserChoice), ("DP-3", Some(8), Rule::Edid)]);
+        assert_eq!(summary(&pairings), [("DP-2", None, Rule::UserChoice), ("DP-3", None, Rule::Unpaired)]);
+    }
+
+    #[test]
+    fn user_none_withholds_display_by_edid() {
+        let screens = [screen("DP-2", "a"), screen("DP-3", "h")];
+        let displays = [display(8, "a", None, true)];
+        let memory = BTreeMap::from([("DP-2".to_string(), PairingMemory::NoDisplay)]);
+        let pairings = pair(&screens, &displays, &memory);
+        assert_eq!(summary(&pairings), [("DP-2", None, Rule::UserChoice), ("DP-3", None, Rule::Unpaired)]);
+    }
+
+    #[test]
+    fn user_choice_beats_withholding() {
+        // The user gave DP-2's display to DP-3 and set DP-2 to None.
+        let screens = [screen("DP-2", "h"), screen("DP-3", "h")];
+        let displays = [display(8, "h", Some("DP-2"), true)];
+        let memory = BTreeMap::from([("DP-2".to_string(), PairingMemory::NoDisplay), remembered("DP-3", 8, "h", true)]);
+        let pairings = pair(&screens, &displays, &memory);
+        assert_eq!(summary(&pairings), [("DP-2", None, Rule::UserChoice), ("DP-3", Some(8), Rule::UserChoice)]);
     }
 
     #[test]
