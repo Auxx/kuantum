@@ -104,7 +104,10 @@ impl Settings {
 pub const FILE_NAME: &str = "config.toml";
 
 /// The folder of the settings file: `KUANTUM_CONFIG_DIR` if set, else
-/// `$XDG_CONFIG_HOME/kuantum`, else `$HOME/.config/kuantum`.
+/// `$XDG_CONFIG_HOME/kuantum`, else `~/.config/kuantum`. The home folder
+/// comes from `HOME`, else the user database (D-Bus activation may start
+/// the service without `HOME`); always absolute, so the file never lands
+/// in whatever folder the service was started from.
 pub fn config_dir() -> PathBuf {
     let var = |name| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     if let Some(dir) = var("KUANTUM_CONFIG_DIR") {
@@ -112,8 +115,14 @@ pub fn config_dir() -> PathBuf {
     }
     let config_home = var("XDG_CONFIG_HOME")
         .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| var("HOME").unwrap_or_default().join(".config"));
+        .unwrap_or_else(|| home_dir().join(".config"));
     config_home.join("kuantum")
+}
+
+/// The user's home folder; the temporary folder in the unlikely case
+/// neither `HOME` nor the user database gives an absolute one.
+fn home_dir() -> PathBuf {
+    std::env::home_dir().filter(|dir| dir.is_absolute()).unwrap_or_else(std::env::temp_dir)
 }
 
 /// The settings in `dir`. A missing file gives the defaults; a file that
@@ -545,5 +554,17 @@ mod tests {
         with_env(&all(Some(""), Some(""), Some("/t/h")), || {
             assert_eq!(config_dir(), PathBuf::from("/t/h/.config/kuantum"), "empty means unset");
         });
+    }
+
+    #[test]
+    fn config_dir_is_absolute_without_home() {
+        let none = [("KUANTUM_CONFIG_DIR", None), ("XDG_CONFIG_HOME", None), ("HOME", None)];
+        with_env(&none, || {
+            let dir = config_dir();
+            assert!(dir.is_absolute(), "{}", dir.display());
+            assert!(dir.ends_with(".config/kuantum"), "{}", dir.display());
+        });
+        let relative = [("KUANTUM_CONFIG_DIR", None), ("XDG_CONFIG_HOME", None), ("HOME", Some("rel"))];
+        with_env(&relative, || assert!(config_dir().is_absolute()));
     }
 }
