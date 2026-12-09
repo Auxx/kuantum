@@ -31,6 +31,10 @@ widget showed the calls to use.
   `6.0`, `X-Plasma-NotificationArea` `true`,
   `X-Plasma-NotificationAreaCategory` `Hardware`.
 - Expected `InterfaceVersion`: `1`, a property in `ServiceClient.qml`.
+- Calls through `org.kde.plasma.workspace.dbus` (report § 3): the
+  callbacks get the pending reply (`reply.value`, `reply.error.name`,
+  `reply.error.message`), and every call with arguments gives `signature`
+  as a struct of all of them, e.g. `"(si)"` for `SetLevel(s, i)`.
 - `status` values: `"connecting"`, `"ready"`, `"notRunning"`,
   `"mismatch"`. On the name disappearing, the client calls `GetState` once
   (which D-Bus activation answers by starting the service, D-1.2) and only
@@ -38,10 +42,12 @@ widget showed the calls to use.
 - Texts are REQ-POP-007's, exactly.
 - `scripts/dev-install.sh`: `cargo build`; write
   `~/.local/share/dbus-1/services/org.hexmode.Kuantum.service` with
-  `Exec=<repo>/target/debug/kuantum`; `kpackagetool6 -t Plasma/Applet
-  --upgrade widget` (or `--install` the first time); stop any running
-  `kuantum`; `systemctl --user restart plasma-plasmashell`.
-  `scripts/dev-uninstall.sh` undoes all of it.
+  `Exec=<repo>/target/debug/kuantum`, then call the bus's `ReloadConfig`
+  (a new services folder isn't seen without it, report § 3);
+  `kpackagetool6 -t Plasma/Applet --upgrade widget` (or `--install` the
+  first time); stop any running `kuantum`; `systemctl --user restart
+  plasma-plasmashell`. `scripts/dev-uninstall.sh` undoes all of it and
+  reloads the bus too.
 
 ## Review Focus
 

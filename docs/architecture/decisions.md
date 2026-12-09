@@ -95,9 +95,9 @@ explicitly confirmed; they can be revisited cheaply.
   display). _(My call.)_
 - **D-3.5** A laptop panel's backlight is driven through Plasma's brightness
   for that screen (D-3.1), the same request as software brightness: in
-  Plasma 6.8 KWin owns screen brightness and drives the backlight itself.
-  _(My call; to be confirmed from Plasma's source in step 0, and untested on
-  hardware, owner decision 2026-12-09.)_
+  Plasma 6.8 KWin decides the backlight value and PowerDevil writes it.
+  _(My call; checked from Plasma's source, technical checks § 3; untested
+  on hardware, owner decision 2026-12-09.)_
 
 ## D-4: Packaging
 

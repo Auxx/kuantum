@@ -1,6 +1,7 @@
 # Technical Checks
 
-> Status: **In progress** (MVP step 0)
+> Status: **Done** (MVP step 0); the owner reads the three reports before
+> plan 04 starts
 
 Throwaway checks of the interfaces Kuantum depends on, run on the owner's
 machine before the design depends on them (MVP
@@ -428,3 +429,365 @@ and Plasma lists only `DP-2` (`kscreen-doctor -o`).
   libddcutil (`ldd`; PowerDevil does), so KWin's writes and Kuantum's aren't
   serialised. Nothing went wrong in these runs; the MVP's
   risk "Plasma and Kuantum both driving DDC/CI in SDR" covers it.
+
+## 3. Plasma's desktop services
+
+Checked 2026-12-09 with `gdbus` and `spikes/desktop` (plan 03), HDR on for
+both monitors. Source references are to Plasma 6.8.4's tags.
+
+### Brightness keys
+
+`kglobalshortcutsrc` was backed up first. Every call goes to
+`org.kde.kglobalaccel /kglobalaccel`, interface `org.kde.KGlobalAccel`. An
+action ID is `as` `[component, action, component friendly name, action
+friendly name]`; keys are `a(ai)`, one `(ai)` of four Qt key codes per
+sequence (unused slots 0).
+
+| Key                          | Qt key code              | `org_kde_powerdevil` action          |
+| ---------------------------- | ------------------------ | ------------------------------------ |
+| Monitor Brightness Up        | `16777394` (`0x010000b2`) | `Increase Screen Brightness`         |
+| Monitor Brightness Down      | `16777395` (`0x010000b3`) | `Decrease Screen Brightness`         |
+| Shift+Monitor Brightness Up  | `50331826` (`0x030000b2`) | `Increase Screen Brightness Small`   |
+| Shift+Monitor Brightness Down | `50331827` (`0x030000b3`) | `Decrease Screen Brightness Small`   |
+
+Shift is `0x02000000` added to the key code.
+
+**Taking the keys**, in this order (Plasma's are cleared first; see
+"Conflicts" below for why):
+
+```sh
+K='gdbus call --session -d org.kde.kglobalaccel -o /kglobalaccel -m org.kde.KGlobalAccel'
+# 1. clear each of Plasma's four actions
+$K.setForeignShortcutKeys "['org_kde_powerdevil','Increase Screen Brightness','','']" '@a(ai) []'
+# 2. for each of our four actions
+id="['org.hexmode.KuantumSpike','brightness-up','Kuantum Spike','brightness-up']"
+$K.doRegister "$id"
+$K.setShortcutKeys "$id" '[([16777394,0,0,0],)]' 2   # SetPresetShortcut: the default
+$K.setShortcutKeys "$id" '[([16777394,0,0,0],)]' 4   # NoAutoloading: the active key
+```
+
+Each `setShortcutKeys` returned the key it was given. The file's
+default field stayed `none` after the flag-2 call, so only the flag-4
+call visibly matters. `kglobalshortcutsrc` then held
+
+```ini
+[org.hexmode.KuantumSpike]
+_k_friendly_name=Kuantum Spike
+brightness-down=Monitor Brightness Down,none,brightness-down
+...
+[org_kde_powerdevil]
+Decrease Screen Brightness=none,Monitor Brightness Down,Decrease Screen Brightness
+...
+```
+
+(active key, default key, friendly name): Plasma's actions keep their keys
+as defaults, only the active key is `none`. What System Settings' Shortcuts
+page does with "Defaults" while Kuantum holds the keys wasn't tried.
+
+**Conflicts.** Tried afterwards: with Plasma still holding Monitor
+Brightness Up, `doRegister` and `setShortcutKeys` (flags 2, then 4) for a
+spike action returned the key, `shortcutKeys` for the spike action listed
+it and `kglobalshortcutsrc` stored it, yet `actionList` for the key still
+named Plasma's `Increase Screen Brightness`. KGlobalAccel doesn't refuse a
+key that another action holds: it records the key for both and keeps
+sending it to the action that had it first. A wrong order therefore fails
+silently, with the keys still with Plasma. The spike action was
+unregistered and the file was identical to the backup again.
+
+**Pressing the keys (manual):** each of the four keys emitted
+`globalShortcutPressed` and `globalShortcutReleased` (`s component, s
+action, x timestamp`, timestamp 0) on `/component/org_hexmode_KuantumSpike`,
+interface `org.kde.kglobalaccel.Component`, and Plasma's brightness didn't
+change (both screens stayed at 10000, no indicator). No process had called
+`doRegister` for the component in that session: KGlobalAccel emits the
+signal for a registered component whether or not its owner is running, so
+a stopped service silently swallows the keys.
+
+**Giving them back:**
+
+```sh
+$K.unregister org.hexmode.KuantumSpike brightness-up      # → true, per action
+$K.setForeignShortcutKeys "['org_kde_powerdevil','Increase Screen Brightness','','']" '[([16777394,0,0,0],)]'
+```
+
+Afterwards `kglobalshortcutsrc` was byte-identical to the backup (the
+component's group removed, Plasma's keys back), `allComponents` no longer
+listed the component, and the keys changed brightness through Plasma with
+its indicator again (manual).
+
+### Brightness indicator
+
+`org.kde.plasmashell /org/kde/osdService`, interface `org.kde.osdService`:
+
+```
+screenBrightnessChanged(in i percent, in s displayId, in s displayLabel,
+                        in i priority, in (iiii) screenRect)
+brightnessChanged(in i percent)        # the old single-screen form
+```
+
+`screenRect` is `x, y, width, height` in the layout's logical coordinates
+(`kscreen-doctor -o`'s geometry). Called for `DP-2` at 30
+(`(2575,0,2560,1440)`, label `HKC S2741LM (DP-2)`) and then `DP-3` at 60
+(`(0,0,2575,1449)`), both with priority 0, 0.3 s apart (manual): **one**
+indicator appeared, on the screen with the mouse, with two rows, each with
+its label and value. Calls for different `displayId`s add rows to the same
+indicator rather than replacing it.
+
+### The test widget
+
+`spikes/desktop/plasmoid` (ID `org.hexmode.kuantumspike`) with
+`spikes/desktop/service.py`, a session D-Bus service
+`org.hexmode.KuantumSpike` at `/org/hexmode/KuantumSpike` with
+`GetState() → s` (a 2162-character JSON), `SetFlag(b)`, a
+`StateChanged(s)` signal every 5 s and on `SetFlag`, and a `Version`
+property. `kglobalshortcutsrc` and `plasma-org.kde.plasma.desktop-appletsrc`
+were backed up first.
+
+**Shown in the tray by default.** Installed with `kpackagetool6 -t
+Plasma/Applet -i` and `systemctl --user restart plasma-plasmashell`, the
+icon appeared in the system tray itself, not under the overflow arrow,
+with no change in System Tray settings (manual). Plasma appended
+`org.hexmode.kuantumspike` to the tray's `knownItems` and `extraItems` and
+created an applet for it. The metadata that does it: `KPlugin`
+`EnabledByDefault` `true`, `X-Plasma-NotificationArea` `"true"`,
+`X-Plasma-NotificationAreaCategory` `"Hardware"`.
+
+**The QML D-Bus module** (`org.kde.plasma.workspace.dbus`, all from QML,
+manual):
+
+- `SessionBus.asyncCall({service, path, iface, member, arguments,
+  signature}, resolve, reject)`: both callbacks get the
+  `DBusPendingReply`, not the value; the result is `reply.value`, the
+  error `reply.error.name` and `reply.error.message`.
+  `GetState` brought the 2162 characters whole, in 123 ms from the click
+  (the service already running).
+- **`signature` is the whole argument list, as a struct**: `SetFlag(true)`
+  needs `"signature": "(b)"`. With `"b"` the module encodes the argument
+  *list* as one bool and sends no arguments at all; the service then fails
+  with `TypeError: SetFlag() missing 1 required positional argument`
+  (`components/dbus/dbusencoder.cpp`, `encode`;
+  `dbuspendingreply.cpp:73-78`). An empty `signature` makes the module
+  introspect the service first and take the signature from there
+  (`dbuspendingreply.cpp:27-36`), one more round trip per call.
+- `SignalWatcher` (with `service`, `path`, `iface`) calls a function
+  named `dbus` + the signal's name on itself: `function
+  dbusStateChanged(json)` received every `StateChanged`, 2162 characters
+  each time (`dbussignalwatcher.cpp:170`).
+- `Properties` (with `service`, `path`, `iface`) reads the interface's
+  properties into `properties.<Name>`: `properties.Version` was
+  `0.0.1-spike`.
+- `DBusServiceWatcher` with `watchedService`: `registered` went `false`
+  when the service was killed and `true` when it started again, and
+  `StateChanged` updates resumed by themselves.
+
+**The Configure window** (right-click → Configure, manual) listed the
+pages **Test** (the widget's own, from `contents/config/config.qml`),
+**Keyboard Shortcuts** and **About**; Plasma adds the last two to every
+widget. Whether a widget can hide Keyboard Shortcuts wasn't checked. The
+test page's `Switch` calls `SetFlag` directly and has no `cfg_` property:
+**OK** is always enabled, **Apply** stays disabled whatever the switch
+does, and Cancel closes the window without asking to save. So a page that
+saves through D-Bus at once works with the standard window: nothing is
+lost, and the buttons don't pretend there's something to apply. Reopening
+the window reloads the page's QML, so a page's changes don't need a
+plasmashell restart; `main.qml`'s do.
+
+**D-Bus activation and stderr.** With the service stopped and
+`~/.local/share/dbus-1/services/org.hexmode.KuantumSpike.service`
+
+```ini
+[D-BUS Service]
+Name=org.hexmode.KuantumSpike
+Exec=/usr/bin/python3 /home/aux/dev/kuantum/spikes/desktop/service.py
+```
+
+installed, the widget's `GetState` started the service and got its answer
+(manual). The bus is `dbus-broker` 37; it started the service as the
+transient systemd user unit `dbus-:1.2-org.hexmode.KuantumSpike@0.service`
+(in `app.slice`), whose stderr is the journal: `journalctl --user -u
+'dbus-:1.2-org.hexmode.KuantumSpike@0.service'` shows it, tagged with the
+executable's name (`python3[193382]: spike service started`), so
+`journalctl --user -t kuantum` will find the real service's lines. The
+folder `~/.local/share/dbus-1/services` didn't exist before: the bus only
+saw the new file after `ReloadConfig` (`busctl --user call
+org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus
+ReloadConfig`), so a development install that creates the folder has to
+reload the bus.
+
+**Undone:** the activated service stopped (`systemctl --user stop` its
+unit), the service file and the folders created for it removed, the bus
+reloaded (no `KuantumSpike` among `busctl --user list --activatable`), the
+widget removed (`kpackagetool6 -t Plasma/Applet -r
+org.hexmode.kuantumspike`), and the backed-up
+`plasma-org.kde.plasma.desktop-appletsrc` put back with plasmashell
+stopped, which removed the applet and the tray's `knownItems` and
+`extraItems` entries. Read right after `kpackagetool6 -r`, the file still
+held all three ("Tray default, from the source" has what the tray does on
+uninstall). After plasmashell started again the file differed from the
+backup only in the order of two desktop icons in `screenMapping` and
+`itemsOnDisabledScreens`, which plasmashell rewrites on start.
+`kglobalshortcutsrc` is still identical to its backup.
+
+### Indicator, from the source
+
+`plasma-workspace/shell/osd.cpp:44-74` keeps one entry per `displayId`
+(the latest call wins) until the indicator hides (`osd.cpp:344`), and:
+
+- one entry, on the only screen, whose `displayId` is that screen's
+  connector name: a progress bar with no label;
+- one entry otherwise: a progress bar with `displayLabel`;
+- two or more: one text indicator, a line `label: N%` per entry, sorted by
+  `priority`, lowest first.
+
+`screenRect` is stored but not used (a TODO says "show one progress OSD on
+each corresponding screen"); the indicator shows where Plasma shows every
+indicator, on the active screen, as seen above. PowerDevil itself
+sends `displayId` = its display ID, `priority` = the display's index in
+its list, and an empty rect
+(`powerdevil/daemon/powerdevilscreenbrightnessagent.cpp:206-215`).
+
+### Laptop backlight
+
+Plasma 6.8 splits the work between KWin and PowerDevil:
+
+- **PowerDevil hands its backlight to KWin.** PowerDevil detects the
+  sysfs backlight (`BacklightDetector`) and libddcutil displays, and
+  registers each with KWin through the `kde_external_brightness_v1`
+  protocol, saying whether it is internal and its maximum
+  (`powerdevil/daemon/controllers/screenbrightnesscontroller.cpp:36-53,
+  144-147`; `externalbrightnesscontrol.cpp:37-50`). KWin assigns the
+  internal device to the internal output (`kwin/src/workspace.cpp:1561-1604`).
+- **KWin decides, PowerDevil writes.** A change of the output's
+  `brightness` (`kde_output_configuration_v2.set_brightness`, 0–10000,
+  `kwin/src/wayland/outputmanagement_v2.cpp:411-418`) reaches
+  `DrmOutput::updateBrightness`, which, in SDR, sends the device a
+  requested raw value (`kwin/src/backends/drm/drm_output.cpp:710-727`);
+  PowerDevil writes it to sysfs
+  (`externalbrightnesscontrol.cpp:63-65`). So Kuantum's request for a
+  laptop panel is the same `brightness` request as software brightness,
+  as D-3.5 says; only the phrase "KWin drives the backlight itself" is
+  loose.
+- **The lowest value.** KWin maps brightness 0 to raw backlight **1**,
+  not 0, on an internal panel ("some laptop screens turn off at
+  brightness 0", `kwin/src/wayland/externalbrightness_v1.cpp:60-66`), after
+  adding a small offset (`(0.04 + b) − 0.04`, `drm_output.cpp:724-726`).
+  PowerDevil's own floor for a raw backlight is also 1
+  (`backlightbrightness.cpp:193-200`), but its user-facing display is
+  KWin's output, whose minimum is **0** of 10000
+  (`kwinbrightness.cpp:163-171`), and the Brightness and Color widget's
+  slider starts at 0 (`powerdevil/applets/brightness/PopupDialog.qml:81`).
+  Brightness 0 on a laptop panel is therefore dim but lit, and Plasma's
+  own widget allows it.
+- **In HDR**, KWin sets an internal panel's backlight to full and applies
+  brightness in software (`drm_output.cpp:692-697`, `451-453`).
+- Not tried on hardware: the owner has no laptop.
+
+### HDR Calibration ranges
+
+`kscreen/hdrcalibrator/Main.qml` (the HDR Calibration tool):
+
+| Control                                | Range        | Step | Lines       |
+| -------------------------------------- | ------------ | ---- | ----------- |
+| Peak brightness (slider and spin box)  | 100–2000 nits | 10   | `161-185`   |
+| Normal brightness (slider and spin box) | 50 nits – the peak set on the first page | 10 | `339-361` |
+
+- The rule between them: on leaving the peak page, normal is set to
+  `min(peak, normal)` (`Main.qml:190`), and normal's slider can't go past
+  peak. So normal ≤ peak.
+- On opening, the tool sets peak to 2000 and brightness to 100% while
+  calibrating, then puts the old peak back as the starting point
+  (`Main.qml:28-44`); cancelling restores both old values
+  (`Main.qml:54-59`).
+- KWin's own check: it refuses a peak (or maximum average) override below
+  **50** nits (`outputmanagement_v2.cpp:358-375`), and takes any normal
+  ("SDR") brightness without a check (`outputmanagement_v2.cpp:312-319`).
+- System Settings' Display page has no peak or normal control; the tool is
+  the only place Plasma sets them.
+
+### Tray default, from the source
+
+`plasma-workspace/applets/systemtray/plasmoidregistry.cpp`:
+
+- At start the tray registers every installed applet whose metadata has a
+  non-empty `X-Plasma-NotificationAreaCategory` (`:50-52`, `:112-116`).
+  One with `EnabledByDefault` that isn't yet in `knownItems` is added to
+  `knownItems` and to `extraItems` (enabled) (`:125-133`). It is then
+  shown in the tray, not hidden in the overflow, unless the applet's own
+  status is Passive or the user hid it
+  (`systemtraymodel.cpp:73-90`). This is what the test widget showed.
+- Because the entry stays in `knownItems`, a user who removes the icon
+  doesn't get it back at the next login.
+- The tray also listens for `kpackagetool`'s `packageInstalled`,
+  `packageUpdated` and `packageUninstalled` signals (`:28-48`); on
+  uninstall it removes the plugin from `knownItems`, `extraItems`,
+  `shownItems` and `hiddenItems` (`systemtraysettings.cpp:99-111`). An RPM
+  install sends no such signal, so a system-wide install appears after the
+  next plasmashell start (the next login).
+
+### Consequences
+
+- **D-3.3 holds.** The keys move and come back with the calls above,
+  leaving `kglobalshortcutsrc` as it was. Order matters, because a key
+  set while another action holds it is stored but never used: clear
+  Plasma's actions before setting Kuantum's, and on give-back clear (or
+  unregister) Kuantum's before setting Plasma's. After setting, the
+  service can check the result with `actionList` for each key. Plan 25's
+  constraints now give the key codes, the calls and that order.
+- **The keys reach a stopped service's component and are lost.** Shortcut
+  signals don't start a D-Bus service. The MVP's risk "Brightness keys
+  after uninstalling or when the service is down" already covers it; the
+  widget restarting the service (D-1.2) is what keeps the window short.
+- **D-3.4 holds, with one indicator for all screens.** Plasma shows one
+  indicator with a line per screen, on the active screen, not one per
+  screen. Plan 24's constraints now say: `displayId` = output name,
+  `displayLabel` = screen name, `priority` = the screen's position in the
+  popup's order, `screenRect` = `(0, 0, 0, 0)` (Plasma ignores it), all
+  stepped screens in one burst so they share the indicator.
+- **D-3.5 holds; its wording changes.** Proposed: "A laptop panel's
+  backlight is driven through Plasma's brightness for that screen (D-3.1),
+  the same request as software brightness: in Plasma 6.8 KWin decides the
+  backlight value and PowerDevil writes it (checked from Plasma's source,
+  technical checks § 3; untested on hardware, owner decision 2026-12-09)."
+  Done in this pull request.
+- **No backlight floor is needed (MVP area 1, plans 06 and 15).** The
+  lowest value Plasma's own widget allows is brightness 0, and KWin keeps
+  the panel lit at 0 (raw 1). The MVP rule now reads: "A laptop panel's
+  level 0 sends Plasma's brightness 0, the lowest Plasma's own widget
+  allows; KWin keeps the panel lit at it." REQ-MON-004.5 becomes that
+  criterion, and plan 15 drops `BACKLIGHT_FLOOR_PERCENT`: level 0 on
+  `eDP-1` → `Brightness(0)` _(plan's call, for the owner's review)_.
+- **HDR ranges (plans 06, 11, 21).** HDR peak brightness 100–2000 nits,
+  HDR normal brightness 50 nits up to the screen's peak, both in steps of
+  10, as the HDR Calibration tool. The peak a normal value is checked
+  against is the screen's peak override, or the peak it reports when there
+  is none, and a screen that reports a peak above 2000 is still held to
+  2000, as the tool does _(plan's call, for the owner's review)_. Plan 11
+  refuses values outside these ranges and a normal above the peak; plan
+  21's sliders use them.
+- **D-1.2 holds,** and **NF-2.1 holds**: the activated service's stderr is
+  in the user's journal, under the unit
+  `dbus-:1.2-org.hexmode.Kuantum@0.service` and the identifier `kuantum`;
+  the README's command is `journalctl --user -t kuantum`.
+- **D-1.4 holds,** with two rules for the widget (plan 18): callbacks
+  read `reply.value` and `reply.error`; every call with arguments gives
+  its `signature` as a struct of all of them (`"(si)"` for `SetLevel(s,
+  i)`), never empty (that costs an introspection per call). A 2 KB state
+  and its signal pass whole.
+- **Development install (plan 18).** If `scripts/dev-install.sh` creates
+  `~/.local/share/dbus-1/services`, it then calls the bus's
+  `ReloadConfig`, or activation doesn't find the file; the dev uninstall
+  reloads it too. The RPM installs into `/usr/share/dbus-1/services`,
+  which the bus already watches.
+- **Shown in the tray by default (MVP area 5).** Plasma shows a
+  third-party tray widget with `EnabledByDefault`, so the README needs no
+  step to enable it, only one for bringing it back if removed (System Tray
+  settings → Entries). The MVP's packaging point and README list now say
+  so. The widget must not set a Passive status while it works, or it moves
+  to the overflow.
+- **The Configure window (MVP area 4, plan 27).** Pages that save through
+  D-Bus work: Apply stays disabled, OK just closes, nothing asks to save,
+  as plan 27 already assumes. Plasma adds **Keyboard Shortcuts** (the
+  widget's own activation shortcut) and **About** to every widget, so the
+  Configure Kuantum window shows Monitors, KDE Integration, Keyboard
+  Shortcuts and About. The glossary's list of pages is Kuantum's own and
+  stays.

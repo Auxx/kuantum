@@ -32,7 +32,14 @@ under test. `keys::kglobalaccel` implements `GlobalShortcuts` over
   Brightness Down`, −5; `increase-brightness-small` → "Increase Screen
   Brightness by 1%", `Shift+Monitor Brightness Up`, +1;
   `decrease-brightness-small` → "Decrease Screen Brightness by 1%",
-  `Shift+Monitor Brightness Down`, −1. Key codes as report § 3 recorded.
+  `Shift+Monitor Brightness Down`, −1. Key codes as report § 3 recorded
+  (`16777394`, `16777395`, Shift adds `0x02000000`).
+- Calls as report § 3 recorded: `doRegister`, then `setShortcutKeys` with
+  flags 2 then 4 for Kuantum's actions; `setForeignShortcutKeys` for
+  Plasma's. KGlobalAccel stores a key another action holds but keeps
+  sending it to the first holder, so the side giving keys up is always
+  cleared first: Plasma's before Kuantum's are set, Kuantum's before
+  Plasma's are restored.
 - Plasma's actions (component `org_kde_powerdevil`): `Increase Screen
   Brightness`, `Decrease Screen Brightness`, `Increase Screen Brightness
   Small`, `Decrease Screen Brightness Small`.

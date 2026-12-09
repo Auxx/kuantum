@@ -39,8 +39,8 @@ fixed names. The MVP and overview are updated to point here.
   order pairs `DP-2`↔bus 8, `DP-3`↔bus 9).
 - **One monitor with DDC/CI off** → a criterion that its still-found
   display blocks a connector match.
-- **A laptop backlight at level 0** → a criterion for the floor (value from
-  report section 3).
+- **A laptop backlight at level 0** → a criterion that it sends Plasma's
+  brightness 0, which KWin keeps lit (report section 3: no floor).
 - **Keep the gap at the ends** → criteria for clamping and for a drag
   returning to its start.
 - **A refused request** (bad range, unknown screen) → REQ-MON-008 criterion
@@ -67,7 +67,7 @@ fixed names. The MVP and overview are updated to point here.
 | REQ-MON-001 | Screens                      | .1 every enabled screen with its values; .2 changes followed; .3 a laptop panel is never DDC/CI                                                                          |
 | REQ-MON-002 | DDC/CI detection             | .1 libddcutil in-process; .2 at start and on screen added/removed; .3 usable = answers `0x10`; .4 in the background, screens "detecting"; .5 no permission → software, logged |
 | REQ-MON-003 | Pairing                      | .1 user choice first; .2 remembered automatic next; .3 connector, claims over all displays found; .4 unique EDID; .5 order; .6 leftover screen is software; .7 logged with rule; .8 memory kept while bus and EDID found |
-| REQ-MON-004 | Main slider and levels       | .1 kind: `ddcci`, `backlight`, `software`; .2 level 0 → minimum, 100 → maximum, even, rounded; .3 percent of the screen's maximum, default 0–100; .4 out-of-range shown as 0/100; .5 backlight floor |
+| REQ-MON-004 | Main slider and levels       | .1 kind: `ddcci`, `backlight`, `software`; .2 level 0 → minimum, 100 → maximum, even, rounded; .3 percent of the screen's maximum, default 0–100; .4 out-of-range shown as 0/100; .5 backlight level 0 → brightness 0 |
 | REQ-MON-005 | Difference mode              | .1 Keep the gap step; .2 clamped, gap not remembered; .3 Match the dimmest step; .4 levels compared; .5 All monitors shows average / lowest; .6 Keep-the-gap drag from start levels; .7 Match drag sets all |
 | REQ-MON-006 | Speed and failures           | .1 a worker per display, kept open; .2 latest value wins; .3 no verify, read at detection and refresh; .4 one retry, then a warning until a write succeeds; .5 one display never blocks another |
 | REQ-MON-007 | Plasma's per-screen controls | .1 software, HDR peak, HDR normal, HDR on/off read and written through Plasma; .2 the HDR ranges; .3 a control Plasma doesn't offer is absent                             |

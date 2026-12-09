@@ -64,11 +64,11 @@ Consequences of serving this user first:
 ### Exit criteria
 
 1. On the owner's Fedora, after `dnf copr enable` and `dnf install kuantum`
-   and a new login, Kuantum's tray icon is in the system tray (or appears
-   after the one-time step the README describes) and every in-scope item
-   below works on both monitors, with HDR on and with HDR off. With HDR
-   off, the check runs with **Let Plasma control monitor brightness over
-   DDC/CI** turned off, as the owner expects SDR users to do (D-3.2); with
+   and a new login, Kuantum's tray icon is in the system tray and every
+   in-scope item below works on both monitors, with HDR on and with HDR
+   off. With HDR off, the check runs with **Let Plasma control monitor
+   brightness over DDC/CI** turned off, as the owner expects SDR users to
+   do (D-3.2); with
    it on, Plasma and Kuantum share the hardware brightness and Kuantum only
    catches up when the popup opens, which is accepted (see Risks).
    _(My call.)_
@@ -156,8 +156,9 @@ points listed here are in the MVP in full unless marked _limited_.
 - A value outside the range (set with the monitor's own buttons, say) is
   shown as level 0 or 100 and not changed until the user moves the slider.
   _(My call.)_
-- A laptop backlight is never sent below the lowest value Plasma's own
-  widget allows, whatever the minimum says. _(My call.)_
+- A laptop panel's level 0 sends Plasma's brightness 0, the lowest
+  Plasma's own widget allows; KWin keeps the panel lit at it (technical
+  checks § 3). _(My call.)_
 
 **Speed.** (Vision goal 4; NF-1.)
 
@@ -411,17 +412,18 @@ Monitors
   (which gives the logged-in user access to monitor I²C buses), and on the
   Plasma version and QML modules the widget uses. The builder records the
   minimum Plasma version. _(My call.)_
-- The widget's metadata asks to be shown in the system tray by default. If
-  Plasma doesn't show a third-party tray widget by default (checked in step
-  0), the README describes the one-time step in System Tray settings.
+- The widget's metadata asks to be shown in the system tray by default,
+  and Plasma shows it there at the next login with no step from the user
+  (technical checks § 3).
 - Rust dependencies are vendored into the source tarball, because Copr builds
   without network access.
-- The **README** covers: installing from Copr; enabling the tray icon if
-  needed; hiding Plasma's own Brightness and Color widget; that Kuantum
-  takes the brightness keys and how to give them back; that laptops are
-  untested; checking monitor permissions; **turning off "Brightness keys
-  control Kuantum" before uninstalling** (otherwise the keys stay with a
-  removed component, see Risks); where the log is. _(My call.)_
+- The **README** covers: installing from Copr; bringing the tray icon
+  back if removed (System Tray settings → Entries); hiding Plasma's own
+  Brightness and Color widget; that Kuantum takes the brightness keys and
+  how to give them back; that laptops are untested; checking monitor
+  permissions; **turning off "Brightness keys control Kuantum" before
+  uninstalling** (otherwise the keys stay with a removed component, see
+  Risks); where the log is (`journalctl --user -t kuantum`). _(My call.)_
 
 ### 6. CI and releases ([REQ-REL](../requirements/releases.md))
 
@@ -491,7 +493,7 @@ owner reviews it before that area is built. _(My call.)_
 
 | Area                        | Status      | Notes |
 | --------------------------- | ----------- | ----- |
-| 0. Technical checks         | In progress | Plasma output checked; libddcutil checked |
+| 0. Technical checks         | Done        | Plasma output, libddcutil and Plasma's desktop services checked; the owner reads the three reports before step 1 |
 | 1. Screens and DDC/CI       | Not started |       |
 | 2. Popup                    | Not started |       |
 | 3. Keys and scrolling       | Not started |       |
