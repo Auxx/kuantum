@@ -30,7 +30,9 @@ time in order. `FakePlasma` records changes and applies them to its screens.
   the inverse of plan 10's.
 - KWin doesn't check ranges and saves whatever it gets (report § 1):
   brightness is clamped to 0–100 before conversion, and nits outside the
-  ranges report § 3 records resolve to `Refused` without touching Wayland.
+  ranges report § 3 records resolve to `Refused` without touching Wayland:
+  peak 100–2000, normal 50 up to the screen's peak (its override, else the
+  peak it reports, never above 2000).
 - A change for an output that doesn't exist resolves to
   `PlasmaError::Refused("no screen <name>")` without touching Wayland.
 - A `failed` configuration resolves to `Refused` with Plasma's reason if it

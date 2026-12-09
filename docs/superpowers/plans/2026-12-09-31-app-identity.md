@@ -34,7 +34,8 @@ template, so the development install matches the package.
 - Icon: `packaging/org.hexmode.Kuantum.svg`, a simple sun-and-screen mark,
   monochrome-friendly; the tray keeps `brightness-high` from the icon theme.
 - README sections, in order: what Kuantum is; Install (Copr); First start
-  (the tray step if needed, hiding Plasma's Brightness and Color widget,
+  (bringing the tray icon back if removed, hiding Plasma's Brightness and
+  Color widget,
   the brightness keys); Laptops (untested); Monitor permissions (plan 12);
   Troubleshooting and the log (plan 16); Uninstall (switch the keys off
   first); Building from source; Checks.
