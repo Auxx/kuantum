@@ -67,7 +67,7 @@ impl Settings {
     /// The settings as the text of `config.toml`.
     pub fn to_toml(&self) -> String {
         let file = File {
-            difference_mode: self.difference_mode,
+            difference_mode: Lenient::Ok(self.difference_mode),
             own_keys: self.own_keys,
             saved_plasma_keys: self.saved_plasma_keys.clone(),
             screens: self.screens.iter().map(|(output, screen)| (output.clone(), FileScreen::from(screen))).collect(),
@@ -85,17 +85,17 @@ impl Settings {
             .into_iter()
             .map(|(output, screen)| {
                 let range = screen.range(&output, &mut warnings);
-                let settings =
-                    ScreenSettings { name: screen.name, range, pairing: screen.pairing.map(PairingMemory::from) };
+                let pairing = screen
+                    .pairing
+                    .and_then(|p| p.or_warn(&format!("screen {output}: pairing"), &mut warnings))
+                    .map(PairingMemory::from);
+                let settings = ScreenSettings { name: screen.name, range, pairing };
                 (output, settings)
             })
             .collect();
-        let settings = Settings {
-            difference_mode: file.difference_mode,
-            own_keys: file.own_keys,
-            saved_plasma_keys: file.saved_plasma_keys,
-            screens,
-        };
+        let difference_mode = file.difference_mode.or_warn("difference-mode", &mut warnings).unwrap_or_default();
+        let settings =
+            Settings { difference_mode, own_keys: file.own_keys, saved_plasma_keys: file.saved_plasma_keys, screens };
         Ok((settings, warnings))
     }
 }
@@ -169,7 +169,7 @@ pub fn save(dir: &Path, settings: &Settings) -> std::io::Result<()> {
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", default)]
 struct File {
-    difference_mode: DifferenceMode,
+    difference_mode: Lenient<DifferenceMode>,
     own_keys: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_plasma_keys: Option<BTreeMap<String, Vec<i32>>>,
@@ -180,10 +180,50 @@ impl Default for File {
     fn default() -> Self {
         let defaults = Settings::default();
         File {
-            difference_mode: defaults.difference_mode,
+            difference_mode: Lenient::Ok(defaults.difference_mode),
             own_keys: defaults.own_keys,
             saved_plasma_keys: None,
             screens: BTreeMap::new(),
+        }
+    }
+}
+
+/// A value that may be one this version doesn't know (a newer version's
+/// difference mode or pairing kind). It costs only that setting, with a
+/// warning, rather than the whole file.
+enum Lenient<T> {
+    Ok(T),
+    Unknown(String),
+}
+
+impl<T> Lenient<T> {
+    /// The value, or `None` with a warning about `what`.
+    fn or_warn(self, what: &str, warnings: &mut Vec<String>) -> Option<T> {
+        match self {
+            Lenient::Ok(value) => Some(value),
+            Lenient::Unknown(problem) => {
+                warnings.push(format!("{what}: {problem}, using the default"));
+                None
+            }
+        }
+    }
+}
+
+impl<'de, T: serde::de::DeserializeOwned> Deserialize<'de> for Lenient<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = toml::Value::deserialize(deserializer)?;
+        Ok(match T::deserialize(value.clone()) {
+            Ok(parsed) => Lenient::Ok(parsed),
+            Err(e) => Lenient::Unknown(format!("{value} is not understood ({e})")),
+        })
+    }
+}
+
+impl<T: Serialize> Serialize for Lenient<T> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Lenient::Ok(value) => value.serialize(serializer),
+            Lenient::Unknown(_) => Err(serde::ser::Error::custom("an unknown value is never written")),
         }
     }
 }
@@ -201,7 +241,7 @@ struct FileScreen {
     #[serde(skip_serializing_if = "Option::is_none")]
     max: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pairing: Option<FilePairing>,
+    pairing: Option<Lenient<FilePairing>>,
 }
 
 impl FileScreen {
@@ -228,7 +268,7 @@ impl From<&ScreenSettings> for FileScreen {
             name: screen.name.clone(),
             min: Some(i64::from(screen.range.min)),
             max: Some(i64::from(screen.range.max)),
-            pairing: screen.pairing.clone().map(FilePairing::from),
+            pairing: screen.pairing.clone().map(|p| Lenient::Ok(FilePairing::from(p))),
         }
     }
 }
@@ -355,6 +395,30 @@ mod tests {
                 pairing: Some(PairingMemory::Display { bus: 8, edid_hash: "abc".to_string(), by_user: false }),
             }
         );
+    }
+
+    #[test]
+    fn unknown_values_fall_back_per_setting() {
+        let text = r#"
+            difference-mode = "match-brightest"
+            own-keys = false
+
+            [screens.DP-2]
+            name = "Left"
+            pairing = { kind = "by-serial", serial = "X" }
+
+            [screens.DP-3]
+            name = "Right"
+            pairing = { kind = "display", bus = -1, edid-hash = "abc", by-user = true }
+        "#;
+        let (settings, warnings) = Settings::from_toml(text).unwrap();
+        assert_eq!(settings.difference_mode, DifferenceMode::KeepGap);
+        assert!(!settings.own_keys);
+        assert_eq!(settings.screens["DP-2"].name.as_deref(), Some("Left"));
+        assert_eq!(settings.screens["DP-2"].pairing, None);
+        assert_eq!(settings.screens["DP-3"].name.as_deref(), Some("Right"));
+        assert_eq!(settings.screens["DP-3"].pairing, None);
+        assert_eq!(warnings.len(), 3, "{warnings:?}");
     }
 
     fn read(dir: &Path, name: &str) -> Option<String> {
