@@ -118,8 +118,9 @@ points listed here are in the MVP in full unless marked _limited_.
 
 - Each DDC/CI display is paired with at most one screen, using the first
   rule that settles it: _(My call for the order of rules 1 and 2.)_
-  1. the DRM connector libddcutil reports for the display, when it names
-     exactly one screen and no other display claims the same connector.
+  1. the DRM connector libddcutil reports for the display, when it found
+     it by the display's I²C bus (not by EDID), names exactly one screen
+     and no other display claims the same connector.
      Claims are counted over **every** display libddcutil finds, including
      ones that don't answer DDC/CI, so a monitor with DDC/CI switched off
      still blocks a wrong match; _(My call.)_
@@ -134,8 +135,9 @@ points listed here are in the MVP in full unless marked _limited_.
   always wins over a remembered automatic one. So once the guess is right,
   or corrected, it stays right when a monitor stops answering or a bus
   number moves. _(My call.)_
-- On the owner's machine rules 1 and 2 don't settle it (libddcutil reports
-  `DP-2` for both displays, and the EDIDs are identical), so rule 3 pairs
+- On the owner's machine rules 1 and 2 don't settle it (libddcutil finds
+  the connector by EDID and reports `DP-2` for both displays, and the EDIDs
+  are identical), so rule 3 pairs
   `DP-2` with `/dev/i2c-8` and `DP-3` with `/dev/i2c-9`.
 - A screen left without a display after pairing is a non-DDC/CI screen.
 - The log records each pairing and the rule that made it.
@@ -489,7 +491,7 @@ owner reviews it before that area is built. _(My call.)_
 
 | Area                        | Status      | Notes |
 | --------------------------- | ----------- | ----- |
-| 0. Technical checks         | In progress | Plasma output checked |
+| 0. Technical checks         | In progress | Plasma output checked; libddcutil checked |
 | 1. Screens and DDC/CI       | Not started |       |
 | 2. Popup                    | Not started |       |
 | 3. Keys and scrolling       | Not started |       |

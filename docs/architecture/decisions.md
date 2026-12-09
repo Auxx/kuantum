@@ -58,7 +58,9 @@ explicitly confirmed; they can be revisited cheaply.
   sent. ddcutil's own write verification is turned off. _(My call.)_
 - **D-2.4** Pairing displays with screens follows the rules in the MVP (area
   1): remembered pairings first (the user's choice over an automatic one),
-  then reported connector counted over every display found, then unique
+  then reported connector (only when libddcutil found it by I²C bus, not by
+  EDID; `docs/prototype/technical-checks.md` § 2) counted over every
+  display found, then unique
   EDID, then order. Order and a way to correct it with Identify were
   the owner's decision (2026-12-09); the rest is my call.
 - **D-2.5** Access to `/dev/i2c-*` comes from ddcutil's udev rule

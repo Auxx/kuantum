@@ -25,12 +25,26 @@ version), NF-2.3 (displays found); `docs/prototype/technical-checks.md` § 2.
 ## Global Constraints
 
 - The shared constraints of [the index](2026-12-09-00-mvp-roadmap.md) apply.
-- `ddca_init2` with the options report § 2 found keep libddcutil quiet and
-  independent of the user's `ddcutilrc` _(plan's call, confirmed by the
-  report)_. Verification is off (`ddca_enable_verify(false)`, D-2.3).
+- `ddca_init2("--enable-dynamic-sleep --syslog NEVER", DDCA_SYSLOG_NEVER,
+  DDCA_INIT_OPTIONS_DISABLE_CONFIG_FILE, …)`, as report § 2 found: quiet,
+  independent of the user's `ddcutilrc`, and as fast as the default
+  (without `--enable-dynamic-sleep`, disabling the config file makes every
+  call 2.5× slower). _(Plan's call, confirmed by the report.)_
+- `ddca_init2` detects displays (485 ms, up to 1.1 s), so it runs inside the
+  first `detect`, never at startup (NF-1.4).
+- Verification is off (D-2.3). It is a per-thread setting in libddcutil, so
+  `write_brightness` calls `ddca_enable_verify(false)` in the thread that
+  writes, not once at init.
+- `ddca_redetect_displays` closes every open handle and frees every display
+  ref: callers close their handles before `detect` (plan 16 stops the
+  workers first).
 - Only VCP feature `0x10` is read or written.
 - `connector`: libddcutil's DRM connector name with the `cardN-` prefix
-  removed (`card1-DP-2` → `DP-2`); `None` when it gives none.
+  removed (`card1-DP-2` → `DP-2`), only when
+  `drm_card_connector_found_by` is 1 (found by bus number); `None` when it
+  gives none or found it by EDID. On NVIDIA it guesses by EDID and names
+  `DP-2` for both identical monitors (report § 2) _(plan's call, for the
+  owner's review)_.
 - `usable`: the display is valid and a read of `0x10` succeeded at
   detection; otherwise `error` holds the reason (libddcutil's status name
   and message).
@@ -139,10 +153,10 @@ pub mod fake {
 - [ ] **Step 4: Log** at startup `libddcutil <version>` (NF-2.2) from `main`.
 - [ ] **Step 5: Check (manual)**: `cargo run -- --displays` → two displays,
       buses 8 and 9, `usable: true`, brightness as `ddcutil getvcp 10`
-      shows, connector as report § 2 recorded; time it (`time`) — expected
-      well under the 0.5 s baseline for a re-run. Switch DDC/CI off in one
-      monitor's menu → that display `usable: false` with an error; switch it
-      back on. Run once under `valgrind --leak-check=summary` → no
+      shows, connector `null` for both (found by EDID, report § 2); time
+      it (`time`) — about 0.5 s, init included. Switching DDC/CI off in a
+      monitor's menu isn't possible on the owner's monitors (report § 2):
+      `FakeDdc` covers that case. Run once under `valgrind --leak-check=summary` → no
       "definitely lost" from Kuantum's frames.
 - [ ] **Step 6: README** "Monitor permissions": the udev rule from
       `ddcutil`, how to check access (`ls -l /dev/i2c-*`, `getfacl`), and

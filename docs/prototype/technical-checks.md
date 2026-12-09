@@ -174,3 +174,257 @@ Out of range and refused:
   order rule and Identify do.
 - **Laptop panel.** The protocol doesn't say whether a screen is built in;
   plan 10 already decides it from the output name (`eDP`, `LVDS`, `DSI`).
+
+## 2. libddcutil
+
+Checked 2026-12-09 with `spikes/ddc` (plan 02), HDR on for both monitors,
+Plasma's DDC/CI switch on. The spike was run by the agent; the owner switched
+a monitor to standby and back for the standby runs.
+
+### Library and options
+
+- **Version:** libddcutil **3.0.2** (`libddcutil.so.5.6.2`,
+  `ddca_ddcutil_version_string()` → `3.0.2`), headers from
+  `libddcutil-devel-3.0.2-1.fc45`; `pkg-config --modversion ddcutil` →
+  `3.0.2`, `--libs` → `-lddcutil`. No `ddcutilrc` on the machine.
+- **Linking:** `build.rs` with the `pkg-config` crate
+  (`Config::new().atleast_version("3.0").probe("ddcutil")`) is enough; no
+  other flags.
+- **Write verification** is **on** by default
+  (`ddca_is_verify_enabled()` → `true`), and the setting is **per thread**:
+  each worker thread calls `ddca_enable_verify(false)` itself.
+- **Turning off the config file turns off dynamic sleep.** With
+  `DDCA_INIT_OPTIONS_DISABLE_CONFIG_FILE` every call was about 2.5× slower
+  (init 1095 ms instead of 485, read 145 ms instead of 43) even though no
+  config file exists: dynamic sleep, on by default, is only switched on
+  while the config file is processed. Passing `--enable-dynamic-sleep` in
+  `libopts` brings the speed back. Dynamic sleep learns each bus's timing
+  and stores it in `~/.cache/ddcutil/dsa` (shared with the `ddcutil`
+  command).
+- **libddcutil logs to the system journal** by default (14–30 lines per
+  run, under the program's name). The `syslog_level` argument
+  `DDCA_SYSLOG_NEVER` alone doesn't stop it; `--syslog NEVER` in `libopts`
+  does, except for 3 lines the library writes before it reads its options
+  ("Starting libddcutil…", "Starting…", "Library initialization
+  complete."). Nothing is written to stdout or stderr.
+- **Options for the service:**
+  `ddca_init2("--enable-dynamic-sleep --syslog NEVER", DDCA_SYSLOG_NEVER,
+  DDCA_INIT_OPTIONS_DISABLE_CONFIG_FILE, &msgs)`: quiet, the same whatever a
+  user puts in `ddcutilrc`, and as fast as the default. `msgs` returns two
+  lines ("Options passed from client: …", "Applying combined libddcutil
+  options: …"), a `NULL`-terminated array the caller frees (`free` on each
+  string, then on the array).
+
+### Calls
+
+Signatures as the spike declares them (`spikes/ddc/src/ffi.rs`), from
+`ddcutil_c_api.h` and `ddcutil_types.h` of 3.0.2. Plan 12 copies them.
+
+```rust
+pub type DDCA_Status = c_int;               // 0 = DDCRC_OK, negative = error
+pub type DDCA_Display_Ref = *mut c_void;
+pub type DDCA_Display_Handle = *mut c_void;
+pub type DDCA_Syslog_Level = c_int;          // DDCA_SYSLOG_NEVER = 0
+pub type DDCA_Init_Options = c_int;          // DDCA_INIT_OPTIONS_DISABLE_CONFIG_FILE = 1
+
+#[repr(C)] pub struct DDCA_IO_Path { pub io_mode: c_int /* 0 = I2C */, pub path: c_int /* union: i2c_busno */ }
+#[repr(C)] pub struct DDCA_MCCS_Version_Spec { pub major: u8, pub minor: u8 }
+#[repr(C)] pub struct DDCA_Display_Info {
+    pub marker: [c_char; 4],                 // "DDIN"
+    pub dispno: c_int,                       // -1 for a display without DDC/CI
+    pub path: DDCA_IO_Path,
+    pub usb_bus: c_int, pub usb_device: c_int,
+    pub mfg_id: [c_char; 4], pub model_name: [c_char; 14], pub sn: [c_char; 14],
+    pub product_code: u16,
+    pub edid_bytes: [u8; 128],
+    pub vcp_version: DDCA_MCCS_Version_Spec,
+    pub dref: DDCA_Display_Ref,
+}
+#[repr(C)] pub struct DDCA_Display_Info2 {   // DDCA_Display_Info's fields, then:
+    /* ...same fields as DDCA_Display_Info... */
+    pub drm_card_connector: [c_char; 32],    // "card1-DP-2"
+    pub drm_card_connector_found_by: c_int,  // 0 not found, 1 by bus number, 2 by EDID
+    pub drm_connector_id: i16,               // -1 if undefined
+    pub unused: [*mut c_void; 8],
+}
+#[repr(C)] pub struct DDCA_Display_Info_List { pub ct: c_int, pub info: [DDCA_Display_Info; 0] }
+#[repr(C)] pub struct DDCA_Non_Table_Vcp_Value { pub mh: u8, pub ml: u8, pub sh: u8, pub sl: u8 }
+// max = mh << 8 | ml, current = sh << 8 | sl
+
+#[link(name = "ddcutil")]
+unsafe extern "C" {
+    pub fn ddca_ddcutil_version_string() -> *const c_char;
+    pub fn ddca_init2(libopts: *const c_char, syslog_level: DDCA_Syslog_Level,
+                      opts: DDCA_Init_Options, infomsg_loc: *mut *mut *mut c_char) -> DDCA_Status;
+    pub fn ddca_rc_name(status_code: DDCA_Status) -> *const c_char;   // "DDCRC_DISCONNECTED"
+    pub fn ddca_rc_desc(status_code: DDCA_Status) -> *const c_char;
+    pub fn ddca_enable_verify(onoff: bool) -> bool;                    // per thread
+    pub fn ddca_is_verify_enabled() -> bool;
+    pub fn ddca_get_display_info_list2(include_invalid_displays: bool,
+                                       dlist_loc: *mut *mut DDCA_Display_Info_List) -> DDCA_Status;
+    pub fn ddca_free_display_info_list(dlist: *mut DDCA_Display_Info_List);
+    pub fn ddca_get_display_info2(dref: DDCA_Display_Ref,
+                                  dinfo_loc: *mut *mut DDCA_Display_Info2) -> DDCA_Status;
+    pub fn ddca_free_display_info2(info_rec: *mut DDCA_Display_Info2);
+    pub fn ddca_validate_display_ref(dref: DDCA_Display_Ref, require_not_asleep: bool) -> DDCA_Status;
+    pub fn ddca_redetect_displays() -> DDCA_Status;
+    pub fn ddca_open_display2(dref: DDCA_Display_Ref, wait: bool,
+                              dh_loc: *mut DDCA_Display_Handle) -> DDCA_Status;
+    pub fn ddca_close_display(dh: DDCA_Display_Handle) -> DDCA_Status;
+    pub fn ddca_get_non_table_vcp_value(dh: DDCA_Display_Handle, feature_code: u8,
+                                        valrec: *mut DDCA_Non_Table_Vcp_Value) -> DDCA_Status;
+    pub fn ddca_set_non_table_vcp_value(dh: DDCA_Display_Handle, feature_code: u8,
+                                        hi_byte: u8, lo_byte: u8) -> DDCA_Status;
+}
+```
+
+Beyond the plan's list, the spike needed `ddca_get_display_info2` /
+`ddca_free_display_info2` (the DRM connector is only in
+`DDCA_Display_Info2`) and used `ddca_validate_display_ref` and
+`ddca_rc_desc`. The info list gives a `dref` per display; the list and each
+`DDCA_Display_Info2` are freed with their own free calls.
+
+### Displays found
+
+| Field                          | `/dev/i2c-8`                    | `/dev/i2c-9`                    |
+| ------------------------------ | ------------------------------- | ------------------------------- |
+| `dispno`                       | 1                               | 2                               |
+| mfg, model, serial             | `HKC`, `S2741LM`, `0000000000001` | same                          |
+| product code, MCCS             | `0x2741`, 2.1                   | same                            |
+| EDID (first 128 bytes)         | `00ffffffffffff0021634127…`     | **byte-identical**              |
+| `drm_card_connector`           | `card1-DP-2`                    | **`card1-DP-2`**                |
+| `drm_card_connector_found_by`  | 2 (by EDID)                     | 2 (by EDID)                     |
+| `drm_connector_id`             | 1230 (`DP-2`)                   | 1230 (`DP-2`)                   |
+| `ddca_validate_display_ref`    | `DDCRC_OK`                      | `DDCRC_OK`                      |
+| brightness (`0x10`) current/max | 100 / 100                      | 40 / 100                        |
+| Screen it belongs to           | `DP-2`                          | **`DP-3`**                      |
+
+- **The connector is a guess by EDID, and wrong for `/dev/i2c-9`.** The
+  NVIDIA driver doesn't link its I²C buses to DRM connectors in sysfs (no
+  `ddc` link under `/sys/class/drm/card1-DP-*`), so libddcutil falls back
+  to matching EDIDs, finds `DP-2` first for both, and says so in
+  `drm_card_connector_found_by` (2). Nothing in libddcutil tells the two
+  displays apart except the bus number.
+- **Which bus is which screen**, from the standby runs below: with the
+  `DP-3` monitor in standby, `/dev/i2c-9` disappears. Plan 01's check also
+  changed `DP-3` and saw the change on `/dev/i2c-9`. So `/dev/i2c-8` is
+  `DP-2` and `/dev/i2c-9` is `DP-3`, what the MVP's order rule gives.
+- **A monitor with DDC/CI switched off in its menu** couldn't be tried:
+  these monitors have no setting to turn DDC/CI off (owner, 2026-12-09).
+  From the header, such a display stays in the list from
+  `ddca_get_display_info_list2(true, …)` with `dispno` −1. Not checked.
+
+### Timings
+
+Means of three runs or more; the spread was under 1 ms unless noted.
+
+| Phase                                         | Time               | Notes |
+| --------------------------------------------- | ------------------ | ----- |
+| `ddca_init2` (detects displays)               | **485 ms**         | 1095 ms on the first run after a monitor came back from standby (dynamic sleep re-learning); 340 ms with one monitor |
+| `ddca_get_display_info_list2`                 | < 0.1 ms           | Detection is already done by init |
+| `ddca_open_display2` / `ddca_close_display`   | < 0.1 ms           | |
+| Read `0x10`                                   | **43 ms**          | 145 ms without dynamic sleep |
+| `ddca_redetect_displays`                      | **440 ms**         | 1180 ms right after a monitor came back |
+| Write `0x10`, verify on                       | **115 ms**         | Write, then a read |
+| Write `0x10`, verify off                      | **71 ms**          | |
+| 8 writes (4 per display), sequential, verify on | 919 ms           | |
+| 8 writes, parallel (a thread per display), verify on | 566 ms      | 115–180 ms each; the threads slow each other a little |
+| 8 writes, sequential, verify off              | 572 ms             | |
+| 8 writes, parallel, verify off                | **307 ms**         | 71 ms each, the same as alone; first write 93 ms |
+| A handle opened in one thread, written from another | 71 ms (verify off) | Works; no error |
+
+For comparison, the plan's baseline `ddcutil -b 8 getvcp 10; ddcutil -b 9
+getvcp 10` took 0.5 s. In process, the first start costs about the same
+(init 485 ms detects the displays, as each `ddcutil` command does), but
+after that a read is 43 ms and a write 71 ms, with no detection.
+
+**Drag** (`spike drag 40 80`: a producer sends 40 values over 2 s, one
+value every 50 ms; one thread per display with a one-slot mailbox writes
+the newest value when free):
+
+| Verify | Writes sent (per display) | Write time avg / max | Last write done after the last value |
+| ------ | ------------------------- | -------------------- | ------------------------------------ |
+| on     | 15 / 15                   | 144 / 180 ms         | 198–220 ms                           |
+| off    | 29 / 28                   | 72 / 92 ms           | 82–132 ms                            |
+
+No errors in any run. Both displays ended on the drag's last value (80)
+before they were restored.
+
+### Standby
+
+With the monitors on these DisplayPort connectors, standby (power button)
+is a **disconnect**: `/sys/class/drm/card1-DP-3/status` is `disconnected`,
+and Plasma lists only `DP-2` (`kscreen-doctor -o`).
+
+- **Detection with `DP-3` in standby:** one display listed
+  (`/dev/i2c-8`), no invalid entry for the other; init 340 ms, redetect
+  303 ms.
+- **A handle kept open while its monitor goes to standby** (`spike soak 60`
+  writes the current brightness to both displays every 0.5 s, verify off):
+  - writes to `/dev/i2c-9` returned **`DDCRC_DISCONNECTED` after 306–342 ms**
+    each, for as long as the monitor was off (32 writes, about 27 s);
+  - writes to `/dev/i2c-8` were unaffected (71–86 ms, no errors);
+  - when the monitor came back, the **same handle worked again** at once
+    (first write 128 ms, then 122 ms); no reopen or redetect was needed.
+    The slower writes (122 ms instead of 71) lasted until the process
+    ended; the next run was back to 71 ms.
+  - After the monitor came back, `ddca_redetect_displays` took 1180 ms and
+    the next run's init 1091 ms; the run after that was back to 488 ms.
+- Nothing crashed or hung, and no call took longer than 342 ms.
+
+### Consequences
+
+- **D-2.1 holds.** In process, a write takes 71 ms and a read 43 ms with no
+  detection, against 0.5 s for two `ddcutil` commands.
+- **D-2.2 holds,** with the call list above: four more calls than the
+  plan named (`ddca_get_display_info2`, `ddca_free_display_info2`,
+  `ddca_validate_display_ref`, and `ddca_rc_desc` for log messages).
+  Plan 12's FFI is this list.
+- **D-2.3 holds.** Two displays written from two threads at once don't
+  crash or serialise: two monitors take the time of one (NF-1.3). Verify
+  off makes a write 71 ms instead of 115, and doubles the writes during a
+  drag; it is per thread, so each worker turns it off for itself. A handle
+  can be used from a thread other than the one that opened it.
+- **NF-1.2 holds.** An idle display's write starts at once and is done in
+  71 ms; during a drag the last value is on the monitor 82–132 ms after the
+  user's last move.
+- **NF-1.4 needs init off the startup path.** `ddca_init2` itself detects
+  displays (485 ms, up to 1.1 s after a monitor change), so it runs in the
+  background detection job after the D-Bus name is taken, not in `main`.
+  Plan 16's detection job already runs in the background; plan 12 now says
+  init runs from the first `detect`, not before.
+- **Init options (plan 12):**
+  `ddca_init2("--enable-dynamic-sleep --syslog NEVER", DDCA_SYSLOG_NEVER,
+  DDCA_INIT_OPTIONS_DISABLE_CONFIG_FILE, …)`. Without
+  `--enable-dynamic-sleep`, disabling the config file makes every call
+  2.5× slower. Plan 12's constraint now gives these options.
+- **The reported connector can't be trusted when found by EDID (pairing,
+  D-2.4).** libddcutil reports `DP-2` for both displays, by EDID; the
+  MVP's connector rule already fails to settle it here (two claims). But
+  with one of two identical monitors off, or with an identical monitor
+  that doesn't answer DDC/CI and isn't found at all, the one remaining
+  display would claim `DP-2` alone and rule 1 would pair it wrongly. Only a
+  connector found **by bus number** (`drm_card_connector_found_by` = 1) is
+  evidence; one found by EDID repeats what rule 2 checks. Plan 12 now sets
+  `connector` only when found by bus number _(plan's call, for the owner's
+  review)_, and the MVP's rule 1 says so.
+- **Redetect invalidates every handle (plans 13, 16).** By the header,
+  `ddca_redetect_displays` closes all open displays and frees every display
+  ref. Workers must stop and close their handles before a redetect, and
+  open new ones from the new list after it. Plan 16 now says so.
+- **A monitor in standby is a removed screen (plan 16).** On this hardware,
+  standby disconnects the monitor: Plasma removes the screen and
+  libddcutil drops the display, so hotplug handles it, not a
+  "software while off" fallback. A write that races the disconnect returns
+  `DDCRC_DISCONNECTED` in about 0.3 s; a worker logs it and drops the value
+  (the redetect that follows the screen's removal stops the worker anyway).
+  Plan 16's review focus now says so.
+- **DDC/CI switched off in a monitor's menu** couldn't be tried on these
+  monitors. Plan 12's manual step for it is skipped on the owner's machine;
+  `FakeDdc` covers the case in tests.
+- **Both programs on one bus.** With Plasma's DDC/CI switch on, KWin also
+  writes DDC/CI (section 1). libddcutil locks a bus across processes
+  (`DDCRC_FLOCKED` exists for it), but `kwin_wayland` doesn't link
+  libddcutil (`ldd`; PowerDevil does), so KWin's writes and Kuantum's aren't
+  serialised. Nothing went wrong in these runs; the MVP's
+  risk "Plasma and Kuantum both driving DDC/CI in SDR" covers it.
