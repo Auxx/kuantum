@@ -5,9 +5,10 @@
 
 use std::thread;
 
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
+use wayland_client::DispatchError;
 use wayland_client::protocol::wl_registry::{self, WlRegistry};
-use wayland_client::{Connection, Dispatch, EventQueue, QueueHandle, WEnum, event_created_child};
+use wayland_client::{Connection, Dispatch, EventQueue, Proxy, QueueHandle, WEnum, event_created_child};
 
 use self::protocols::device::kde_output_device_mode_v2::{self, KdeOutputDeviceModeV2};
 use self::protocols::device::kde_output_device_registry_v2::{self, KdeOutputDeviceRegistryV2};
@@ -55,49 +56,33 @@ const REGISTRY_MIN: u32 = 21;
 
 /// Plasma's screens, read over Wayland on the thread `plasma-wayland`.
 pub struct WaylandPlasma {
-    screens: watch::Receiver<Vec<PlasmaScreen>>,
+    screens: Screens,
 }
 
 impl WaylandPlasma {
     /// Connects, binds the device registry and waits for every screen's
-    /// first `done`, so the first list is complete. Blocks.
-    pub fn connect() -> Result<WaylandPlasma, PlasmaError> {
-        let conn = Connection::connect_to_env().map_err(|err| PlasmaError::NoCompositor(err.to_string()))?;
-        let mut queue = conn.new_event_queue();
-        let qh = queue.handle();
-        let registry = conn.display().get_registry(&qh, ());
-        let mut state = State::default();
-        queue.roundtrip(&mut state).map_err(|_| PlasmaError::Gone)?;
-
-        let (name, offered) = state
-            .globals
-            .iter()
-            .find(|(_, interface, _)| interface == REGISTRY)
-            .map(|&(name, _, version)| (name, version))
-            .ok_or(PlasmaError::ProtocolMissing(REGISTRY))?;
-        if offered < REGISTRY_MIN {
-            tracing::error!("the compositor offers {REGISTRY} v{offered}; Kuantum needs v{REGISTRY_MIN} or higher");
-            return Err(PlasmaError::ProtocolMissing(REGISTRY));
-        }
-        let version = offered.min(REGISTRY_MAX);
-        let _device_registry: KdeOutputDeviceRegistryV2 = registry.bind(name, version, &qh, ());
-        tracing::info!("bound {REGISTRY} v{version} (offered v{offered})");
-
-        // The `output` events, then every device's first batch up to `done`.
-        queue.roundtrip(&mut state).map_err(|_| PlasmaError::Gone)?;
-        while !state.devices.iter().all(|device| device.events.committed().is_some()) {
-            queue.blocking_dispatch(&mut state).map_err(|_| PlasmaError::Gone)?;
-        }
-        let first = state.screens();
-        tracing::debug!("Plasma's screens: {first:?}");
-        let (tx, rx) = watch::channel(first);
-        state.tx = Some(tx);
-
+    /// first `done`, so the first list is complete. The connecting happens
+    /// on the thread `plasma-wayland`: a compositor that never answers
+    /// leaves only that thread waiting, so the caller can still give up
+    /// (on a stop signal, say) by dropping the future.
+    pub async fn connect() -> Result<WaylandPlasma, PlasmaError> {
+        let (first_tx, first_rx) = oneshot::channel();
         thread::Builder::new()
             .name(String::from("plasma-wayland"))
-            .spawn(move || run(queue, state))
-            .map_err(|err| PlasmaError::NoCompositor(format!("cannot start the Wayland thread: {err}")))?;
-        Ok(WaylandPlasma { screens: rx })
+            .spawn(move || match connect_blocking() {
+                Ok((queue, state, rx)) => {
+                    // Nobody waits any more: the caller gave up.
+                    if first_tx.send(Ok(rx)).is_ok() {
+                        run(queue, state);
+                    }
+                }
+                Err(err) => {
+                    let _ = first_tx.send(Err(err));
+                }
+            })
+            .map_err(|err| PlasmaError::Thread(err.to_string()))?;
+        let screens = first_rx.await.map_err(|_| PlasmaError::Gone)??;
+        Ok(WaylandPlasma { screens })
     }
 }
 
@@ -107,11 +92,59 @@ impl Plasma for WaylandPlasma {
     }
 }
 
-/// Dispatches until the connection goes away or nobody listens.
+type Screens = watch::Receiver<Vec<PlasmaScreen>>;
+
+/// Connects and reads the first list. Blocks.
+fn connect_blocking() -> Result<(EventQueue<State>, State, Screens), PlasmaError> {
+    let conn = Connection::connect_to_env().map_err(|err| PlasmaError::NoCompositor(err.to_string()))?;
+    let mut queue = conn.new_event_queue();
+    let qh = queue.handle();
+    let registry = conn.display().get_registry(&qh, ());
+    let mut state = State::default();
+    queue.roundtrip(&mut state).map_err(lost)?;
+
+    let (name, offered) = state
+        .globals
+        .iter()
+        .flatten()
+        .find(|(_, interface, _)| interface == REGISTRY)
+        .map(|&(name, _, version)| (name, version))
+        .ok_or(PlasmaError::ProtocolMissing(REGISTRY))?;
+    if offered < REGISTRY_MIN {
+        tracing::error!("the compositor offers {REGISTRY} v{offered}; Kuantum needs v{REGISTRY_MIN} or higher");
+        return Err(PlasmaError::ProtocolMissing(REGISTRY));
+    }
+    let version = offered.min(REGISTRY_MAX);
+    let _device_registry: KdeOutputDeviceRegistryV2 = registry.bind(name, version, &qh, ());
+    tracing::info!("bound {REGISTRY} v{version} (offered v{offered})");
+    // Only needed to bind; dropped so it doesn't grow with every hotplug.
+    state.globals = None;
+
+    // The `output` events, then every device's first batch up to `done`.
+    queue.roundtrip(&mut state).map_err(lost)?;
+    while !state.devices.iter().all(|device| device.events.committed().is_some()) {
+        queue.blocking_dispatch(&mut state).map_err(lost)?;
+    }
+    let first = state.screens();
+    tracing::debug!("Plasma's screens: {first:?}");
+    let (tx, rx) = watch::channel(first);
+    state.tx = Some(tx);
+    Ok((queue, state, rx))
+}
+
+/// Logs why the connection failed (a protocol error, say), as
+/// [`PlasmaError::Gone`] doesn't carry it.
+fn lost(err: DispatchError) -> PlasmaError {
+    tracing::error!("Wayland: {err}");
+    PlasmaError::Gone
+}
+
+/// Dispatches until the connection goes away or nobody listens. Returning
+/// drops the sender, which tells the listeners (see [`super::gone`]).
 fn run(mut queue: EventQueue<State>, mut state: State) {
     loop {
         if let Err(err) = queue.blocking_dispatch(&mut state) {
-            tracing::error!("{}: {err}", PlasmaError::Gone);
+            lost(err);
             return;
         }
         if state.tx.as_ref().is_some_and(|tx| tx.is_closed()) {
@@ -125,14 +158,22 @@ fn run(mut queue: EventQueue<State>, mut state: State) {
 struct Device {
     proxy: KdeOutputDeviceV2,
     events: DeviceBatch,
+    /// Its modes, released with it.
+    modes: Vec<KdeOutputDeviceModeV2>,
 }
 
-#[derive(Default)]
 struct State {
-    globals: Vec<(u32, String, u32)>,
+    /// The globals, until the registry is bound.
+    globals: Option<Vec<(u32, String, u32)>>,
     devices: Vec<Device>,
     /// Set once the first list is complete.
     tx: Option<watch::Sender<Vec<PlasmaScreen>>>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        State { globals: Some(Vec::new()), devices: Vec::new(), tx: None }
+    }
 }
 
 impl State {
@@ -164,8 +205,10 @@ impl Dispatch<WlRegistry, ()> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_registry::Event::Global { name, interface, version } = event {
-            state.globals.push((name, interface, version));
+        if let wl_registry::Event::Global { name, interface, version } = event
+            && let Some(globals) = &mut state.globals
+        {
+            globals.push((name, interface, version));
         }
     }
 }
@@ -181,7 +224,7 @@ impl Dispatch<KdeOutputDeviceRegistryV2, ()> for State {
     ) {
         match event {
             kde_output_device_registry_v2::Event::Output { output } => {
-                state.devices.push(Device { proxy: output, events: DeviceBatch::default() });
+                state.devices.push(Device { proxy: output, events: DeviceBatch::default(), modes: Vec::new() });
             }
             kde_output_device_registry_v2::Event::Finished => {
                 tracing::warn!("Plasma stopped announcing new screens");
@@ -234,13 +277,16 @@ impl Dispatch<KdeOutputDeviceV2, ()> for State {
             }
             Event::Brightness { brightness } => ev.brightness = Some(brightness),
             Event::DdcCiAllowed { allowed } => ev.ddc_ci_allowed = Some(allowed),
+            Event::Mode { mode } => state.devices[index].modes.push(mode),
             Event::Done => {
                 state.devices[index].events.done();
                 state.publish();
             }
             Event::Removed => {
+                let device = state.devices.remove(index);
+                device.modes.iter().for_each(release_mode);
                 // Devices exist only since v21, where `release` exists too.
-                state.devices.remove(index).proxy.release();
+                device.proxy.release();
                 state.publish();
             }
             _ => {}
@@ -254,12 +300,25 @@ impl Dispatch<KdeOutputDeviceV2, ()> for State {
 
 impl Dispatch<KdeOutputDeviceModeV2, ()> for State {
     fn event(
-        _: &mut Self,
-        _: &KdeOutputDeviceModeV2,
-        _: kde_output_device_mode_v2::Event,
+        state: &mut Self,
+        proxy: &KdeOutputDeviceModeV2,
+        event: kde_output_device_mode_v2::Event,
         _: &(),
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
+        if let kde_output_device_mode_v2::Event::Removed = event {
+            for device in &mut state.devices {
+                device.modes.retain(|mode| mode != proxy);
+            }
+            release_mode(proxy);
+        }
+    }
+}
+
+/// Releases a mode the client no longer uses; `release` exists since v26.
+fn release_mode(mode: &KdeOutputDeviceModeV2) {
+    if mode.version() >= 26 {
+        mode.release();
     }
 }

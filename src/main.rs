@@ -2,8 +2,8 @@ use std::io::Write as _;
 use std::process::ExitCode;
 
 use kuantum::plasma::wayland::WaylandPlasma;
-use kuantum::plasma::{Plasma, PlasmaScreen};
-use kuantum::{dbus, log, state};
+use kuantum::plasma::{Plasma, PlasmaError, PlasmaScreen};
+use kuantum::{dbus, log, plasma, state};
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
@@ -26,15 +26,17 @@ async fn main() -> ExitCode {
     };
 
     // Without Plasma the service still runs, with no screens.
-    let _plasma = match tokio::task::spawn_blocking(WaylandPlasma::connect).await {
-        Ok(Ok(plasma)) => Some(plasma),
-        Ok(Err(err)) => {
-            tracing::error!("{err}");
-            None
-        }
-        Err(err) => {
-            tracing::error!("cannot read Plasma's screens: {err}");
-            None
+    let plasma = tokio::select! {
+        connected = WaylandPlasma::connect() => connected.inspect_err(|err| tracing::error!("{err}")).ok(),
+        _ = term.recv() => return stopping(),
+        _ = int.recv() => return stopping(),
+    };
+    // Plasma gone after it was there (KWin restarted, say): exit, so the
+    // next D-Bus call starts a service that connects again.
+    let plasma_gone = async {
+        match &plasma {
+            Some(plasma) => plasma::gone(plasma.screens()).await,
+            None => std::future::pending().await,
         }
     };
 
@@ -57,6 +59,10 @@ async fn main() -> ExitCode {
             tracing::error!("lost the session bus");
             ExitCode::FAILURE
         }
+        _ = plasma_gone => {
+            tracing::error!("{}; stopping", PlasmaError::Gone);
+            ExitCode::FAILURE
+        }
         _ = term.recv() => stopping(),
         _ = int.recv() => stopping(),
     }
@@ -65,19 +71,21 @@ async fn main() -> ExitCode {
 /// `kuantum --screens`: Plasma's screens as JSON on stdout, for checks
 /// by hand.
 async fn print_screens() -> ExitCode {
-    let plasma = match tokio::task::spawn_blocking(WaylandPlasma::connect).await {
-        Ok(Ok(plasma)) => plasma,
-        Ok(Err(err)) => {
-            tracing::error!("{err}");
-            return ExitCode::FAILURE;
-        }
+    let plasma = match WaylandPlasma::connect().await {
+        Ok(plasma) => plasma,
         Err(err) => {
-            tracing::error!("cannot read Plasma's screens: {err}");
+            tracing::error!("{err}");
             return ExitCode::FAILURE;
         }
     };
     let screens: Vec<PlasmaScreen> = plasma.screens().borrow().clone();
-    let json = serde_json::to_string_pretty(&screens).unwrap_or_else(|err| format!("{{\"error\": \"{err}\"}}"));
+    let json = match serde_json::to_string_pretty(&screens) {
+        Ok(json) => json,
+        Err(err) => {
+            tracing::error!("cannot write the screens as JSON: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
     match writeln!(std::io::stdout(), "{json}") {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {

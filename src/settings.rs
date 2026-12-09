@@ -113,9 +113,8 @@ pub fn config_dir() -> PathBuf {
     if let Some(dir) = var("KUANTUM_CONFIG_DIR") {
         return dir;
     }
-    let config_home = var("XDG_CONFIG_HOME")
-        .filter(|dir| dir.is_absolute())
-        .unwrap_or_else(|| home_dir().join(".config"));
+    let config_home =
+        var("XDG_CONFIG_HOME").filter(|dir| dir.is_absolute()).unwrap_or_else(|| home_dir().join(".config"));
     config_home.join("kuantum")
 }
 

@@ -175,6 +175,8 @@ pub enum PlasmaError {
     Refused(String),
     /// The connection to the compositor is gone.
     Gone,
+    /// The thread that reads Plasma's screens couldn't start.
+    Thread(String),
 }
 
 impl std::fmt::Display for PlasmaError {
@@ -184,6 +186,7 @@ impl std::fmt::Display for PlasmaError {
             PlasmaError::ProtocolMissing(what) => write!(f, "the compositor doesn't offer {what}; is this Plasma?"),
             PlasmaError::Refused(reason) => write!(f, "Plasma refused the change: {reason}"),
             PlasmaError::Gone => write!(f, "lost the connection to the Wayland compositor"),
+            PlasmaError::Thread(err) => write!(f, "cannot start the thread that reads Plasma's screens: {err}"),
         }
     }
 }
@@ -194,6 +197,12 @@ impl std::error::Error for PlasmaError {}
 pub trait Plasma: Send + Sync + 'static {
     /// The screens, sorted by output name; updated on every change.
     fn screens(&self) -> watch::Receiver<Vec<PlasmaScreen>>;
+}
+
+/// Waits until the screens stop being followed: the connection to Plasma
+/// is gone (or the fake dropped).
+pub async fn gone(mut screens: watch::Receiver<Vec<PlasmaScreen>>) {
+    while screens.changed().await.is_ok() {}
 }
 
 #[cfg(test)]
@@ -358,6 +367,21 @@ mod tests {
             PlasmaError::ProtocolMissing("kde_output_device_registry_v2").to_string(),
             "the compositor doesn't offer kde_output_device_registry_v2; is this Plasma?"
         );
+        assert_eq!(
+            PlasmaError::Thread(String::from("no memory")).to_string(),
+            "cannot start the thread that reads Plasma's screens: no memory"
+        );
+    }
+
+    #[tokio::test]
+    async fn gone_when_plasma_goes() {
+        let fake = fake::FakePlasma::new(vec![PlasmaScreen::test("DP-2")]);
+        let gone = tokio::spawn(gone(fake.screens()));
+        fake.set_screens(Vec::new());
+        tokio::task::yield_now().await;
+        assert!(!gone.is_finished(), "a change is not the end");
+        drop(fake);
+        tokio::time::timeout(std::time::Duration::from_secs(1), gone).await.expect("gone in time").unwrap();
     }
 
     #[test]
