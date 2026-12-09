@@ -17,6 +17,8 @@ pub struct FakeDisplay {
     pub max_brightness: u16,
     /// How long each write takes.
     pub write_delay: Duration,
+    /// How long each read takes.
+    pub read_delay: Duration,
     /// The next this many writes fail with `NoReply`.
     pub fail_writes: u32,
 }
@@ -33,6 +35,7 @@ impl FakeDisplay {
             brightness: 50,
             max_brightness: 100,
             write_delay: Duration::ZERO,
+            read_delay: Duration::ZERO,
             fail_writes: 0,
         }
     }
@@ -152,6 +155,8 @@ impl FakeHandle {
 impl DdcHandle for FakeHandle {
     fn read_brightness(&mut self) -> Result<(u16, u16), DdcError> {
         self.check_fresh(&self.fake.state.lock().unwrap())?;
+        let delay = self.fake.with_display(self.bus, |display| display.read_delay).ok_or(gone(self.bus))?;
+        std::thread::sleep(delay);
         self.fake.with_display(self.bus, |display| (display.brightness, display.max_brightness)).ok_or(gone(self.bus))
     }
 

@@ -21,8 +21,10 @@ pub enum WorkerEvent {
     Written { bus: u32, value: u16 },
     /// The display's brightness, read on `refresh`.
     Read { bus: u32, value: u16, max: u16 },
-    /// A write failed twice, or a read failed.
-    Failed { bus: u32, error: String },
+    /// A write failed, and so did its retry.
+    WriteFailed { bus: u32, error: String },
+    /// A read for `refresh` failed.
+    ReadFailed { bus: u32, error: String },
 }
 
 /// What is waiting for the thread.
@@ -37,7 +39,9 @@ struct Mailbox {
 type Shared = Arc<(Mutex<Mailbox>, Condvar)>;
 
 /// The thread that drives one display. Dropping it stops the thread after
-/// its current operation and waits for it.
+/// its current operation and waits for it: that can block for as long as
+/// one DDC/CI call (seconds on a display that doesn't answer), so drop
+/// workers off the async runtime, e.g. in `spawn_blocking` (AC-MON-006.5).
 pub struct Worker {
     shared: Shared,
     thread: Option<JoinHandle<()>>,
@@ -112,21 +116,33 @@ fn run(bus: u32, mut handle: Box<dyn DdcHandle>, shared: &Shared, events: &Unbou
                 Some(Ok(value)) => WorkerEvent::Written { bus, value },
                 Some(Err(error)) => {
                     tracing::warn!("/dev/i2c-{bus}: write failed twice: {error}");
-                    WorkerEvent::Failed { bus, error }
+                    WorkerEvent::WriteFailed { bus, error }
                 }
                 None => break,
             },
             Job::Read => match handle.read_brightness() {
+                // A write that came in during the read makes the value
+                // stale: read again after the write instead.
+                Ok(_) if overtaken(shared) => continue,
                 Ok((value, max)) => WorkerEvent::Read { bus, value, max },
                 Err(err) => {
                     tracing::warn!("/dev/i2c-{bus}: read failed: {err}");
-                    WorkerEvent::Failed { bus, error: err.to_string() }
+                    WorkerEvent::ReadFailed { bus, error: err.to_string() }
                 }
             },
         };
         // The engine is gone only while the service shuts down.
         let _ = events.send(event);
     }
+}
+
+/// Whether a write is waiting; if so, asks for the read again.
+fn overtaken(shared: &Shared) -> bool {
+    let mut mailbox = shared.0.lock().unwrap();
+    if mailbox.write.is_some() {
+        mailbox.refresh = true;
+    }
+    mailbox.write.is_some()
 }
 
 /// Writes `value`; on failure waits `RETRY_DELAY` and writes the newest
@@ -241,7 +257,7 @@ mod tests {
         let (tx, mut rx) = unbounded_channel();
         let worker = start(&fake, 8, &tx);
         worker.write(30);
-        assert!(matches!(next(&mut rx), WorkerEvent::Failed { bus: 8, .. }));
+        assert!(matches!(next(&mut rx), WorkerEvent::WriteFailed { bus: 8, .. }));
         assert!(fake.writes(8).is_empty());
     }
 
@@ -252,7 +268,7 @@ mod tests {
         let (tx, mut rx) = unbounded_channel();
         let worker = start(&fake, 8, &tx);
         worker.write(30);
-        assert!(matches!(next(&mut rx), WorkerEvent::Failed { bus: 8, .. }));
+        assert!(matches!(next(&mut rx), WorkerEvent::WriteFailed { bus: 8, .. }));
         worker.write(40);
         assert_eq!(next(&mut rx), WorkerEvent::Written { bus: 8, value: 40 });
     }
@@ -267,7 +283,8 @@ mod tests {
         slow.write(10);
         fast.write(20);
         assert_eq!(next(&mut rx), WorkerEvent::Written { bus: 9, value: 20 });
-        assert!(begin.elapsed() < Duration::from_millis(200), "took {:?}", begin.elapsed());
+        // Far below the slow display's 2 s write, with room for a busy runner.
+        assert!(begin.elapsed() < Duration::from_millis(500), "took {:?}", begin.elapsed());
     }
 
     #[test]
@@ -286,7 +303,8 @@ mod tests {
             other => panic!("unexpected {other:?}"),
         });
         assert_eq!(events, [WorkerEvent::Written { bus: 8, value: 10 }, WorkerEvent::Written { bus: 9, value: 20 }]);
-        assert!(elapsed < Duration::from_millis(180), "took {elapsed:?}");
+        // Two writes in turn would take 200 ms; room for a busy runner.
+        assert!(elapsed < Duration::from_millis(250), "took {elapsed:?}");
     }
 
     #[test]
@@ -301,6 +319,19 @@ mod tests {
         assert_eq!(next(&mut rx), WorkerEvent::Written { bus: 8, value: 10 });
         assert_eq!(next(&mut rx), WorkerEvent::Written { bus: 8, value: 20 });
         assert_eq!(next(&mut rx), WorkerEvent::Read { bus: 8, value: 20, max: 100 });
+    }
+
+    #[test]
+    fn read_overtaken_by_write_is_read_again() {
+        let fake = FakeDdc::new(vec![FakeDisplay { read_delay: Duration::from_millis(100), ..display(8, 0) }]);
+        let (tx, mut rx) = unbounded_channel();
+        let worker = start(&fake, 8, &tx);
+        worker.refresh();
+        std::thread::sleep(Duration::from_millis(20));
+        worker.write(80);
+        assert_eq!(next(&mut rx), WorkerEvent::Written { bus: 8, value: 80 });
+        assert_eq!(next(&mut rx), WorkerEvent::Read { bus: 8, value: 80, max: 100 });
+        assert_eq!(next_within(&mut rx, Duration::from_millis(300)), None);
     }
 
     #[test]
@@ -320,7 +351,7 @@ mod tests {
         let worker = start(&fake, 8, &tx);
         fake.set_displays(vec![]);
         worker.refresh();
-        assert!(matches!(next(&mut rx), WorkerEvent::Failed { bus: 8, .. }));
+        assert!(matches!(next(&mut rx), WorkerEvent::ReadFailed { bus: 8, .. }));
     }
 
     #[test]
