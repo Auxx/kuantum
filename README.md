@@ -16,7 +16,8 @@ cargo build
 ```
 
 Rust comes from [rustup](https://rustup.rs); the version is pinned in
-`rust-toolchain.toml` and installs on first use.
+`rust-toolchain.toml`. Run `rustup toolchain install` once in the
+repository to install it.
 
 ## Checks
 
@@ -25,6 +26,6 @@ Run them before pushing:
 
 ```sh
 cargo fmt --check
-cargo clippy --all-targets -- -D warnings
-cargo test
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
 ```

@@ -23,16 +23,19 @@ jobs:
   linux:
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:45
+    # A hung download (dnf, rustup) fails the run instead of holding the
+    # runner for GitHub's default of 6 hours.
+    timeout-minutes: 30
     steps:
       # libddcutil and Wayland are linked from plan 12 and plan 10 on; they
       # are installed from the start so the image doesn't change later.
       - name: Install packages
-        run: dnf install -y gcc git pkgconf-pkg-config libddcutil-devel wayland-devel
+        # rustup comes from Fedora, so it is pinned by the image.
+        run: dnf install -y gcc git pkgconf-pkg-config libddcutil-devel wayland-devel rustup
 
       - name: Install rustup
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain none
+          rustup-init -y --profile minimal --default-toolchain none
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
 
       - uses: actions/checkout@v5
@@ -49,8 +52,9 @@ jobs:
       - name: fmt
         run: cargo fmt --check
 
+      # --locked: a Cargo.toml change without its Cargo.lock fails.
       - name: clippy
-        run: cargo clippy --all-targets -- -D warnings
+        run: cargo clippy --locked --all-targets -- -D warnings
 
       - name: test
-        run: cargo test
+        run: cargo test --locked
