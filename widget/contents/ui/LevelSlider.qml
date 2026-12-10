@@ -10,7 +10,9 @@
  * the levels, starts from the levels the screens have (AC-POP-002.3,
  * AC-POP-005.4). `moved(level)` comes with each change of the level the
  * user makes; a wheel change that doesn't reach the next level sends
- * nothing.
+ * nothing. With `sendOnRelease`, a drag sends one `moved()` on release, for
+ * values Plasma takes uncoalesced (AC-POP-005.1); a wheel notch or key
+ * press still sends at once.
  */
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -33,6 +35,7 @@ ColumnLayout {
     property int from: 0
     property int to: 100
     property int stepSize: 1
+    property bool sendOnRelease: false
 
     signal begin()
     signal moved(int level)
@@ -43,6 +46,9 @@ ColumnLayout {
     property bool pressBegun: false
     // The level of the last moved(); a change to the same level isn't sent.
     property int lastSent: -1
+    // With sendOnRelease, the level the held slider will send on release;
+    // -1 for none.
+    property int pendingLevel: -1
 
     // Shows the service's value again unless the slider is held.
     function sync() {
@@ -114,6 +120,14 @@ ColumnLayout {
                     }
                 } else {
                     root.pressBegun = false;
+                    const level = root.pendingLevel;
+                    root.pendingLevel = -1;
+                    if (level !== -1 && !(root.known && level === root.value)) {
+                        // Shows the value sent until the service reports it.
+                        root.lastSent = level;
+                        root.moved(level);
+                        return;
+                    }
                     root.sync();
                 }
             }
@@ -131,6 +145,10 @@ ColumnLayout {
                         return;
                     }
                     root.startDrag();
+                }
+                if (pressed && root.sendOnRelease) {
+                    root.pendingLevel = level;
+                    return;
                 }
                 if (level !== root.lastSent) {
                     root.lastSent = level;

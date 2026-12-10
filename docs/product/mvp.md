@@ -490,8 +490,8 @@ owner reviews it before that area is built. _(My call.)_
 | Area                        | Status      | Notes |
 | --------------------------- | ----------- | ----- |
 | 0. Technical checks         | Done        | Plasma output, libddcutil and Plasma's desktop services checked; the owner reads the three reports before step 1 |
-| 1. Screens and DDC/CI       | In progress | Requirements written; service skeleton; levels; settings store; Plasma screens; Plasma requests; DDC/CI displays; DDC/CI workers; pairing; engine; detection and hotplug. Owner checked the service; REQ-MON-007 requests come with plan 21 |
-| 2. Popup                    | In progress | Requirements written; widget skeleton; simple mode; Advanced mode |
+| 1. Screens and DDC/CI       | Done        | Requirements written; service skeleton; levels; settings store; Plasma screens; Plasma requests; DDC/CI displays; DDC/CI workers; pairing; engine; detection and hotplug; software and HDR requests. Owner checked the service |
+| 2. Popup                    | In progress | Requirements written; widget skeleton; simple mode; Advanced mode; expanded view |
 | 3. Keys and scrolling       | Not started |       |
 | 4. Settings                 | Not started |       |
 | 5. Packages                 | Not started |       |

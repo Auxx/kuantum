@@ -22,8 +22,9 @@ QtObject {
     // The service's `Version`, "" when it reports none.
     property string serviceVersion: ""
 
-    // A request failed; `message` is the service's or the bus' text.
-    signal callFailed(string method, string message)
+    // A request failed; `args` are the request's arguments, `message` the
+    // service's or the bus' text.
+    signal callFailed(string method, var args, string message)
 
     readonly property string service: "org.hexmode.Kuantum"
     readonly property string objectPath: "/org/hexmode/Kuantum"
@@ -35,7 +36,11 @@ QtObject {
         "SetLevel": "(si)",
         "BeginAllDrag": "",
         "SetAllLevel": "(i)",
-        "Refresh": ""
+        "Refresh": "",
+        "SetSoftwareBrightness": "(si)",
+        "SetHdrPeak": "(si)",
+        "SetHdrNormal": "(si)",
+        "SetHdr": "(sb)"
     })
 
     // Restarts after the name disappeared, at most 3 a minute (AC-POP-007.1).
@@ -83,7 +88,7 @@ QtObject {
         DBus.SessionBus.asyncCall(message, reply => {}, reply => {
             const text = reply.error.name + ": " + reply.error.message;
             console.warn("Kuantum:", method, "failed:", text);
-            client.callFailed(method, reply.error.message);
+            client.callFailed(method, args || [], reply.error.message);
         });
     }
 
