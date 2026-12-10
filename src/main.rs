@@ -3,9 +3,12 @@ use std::process::ExitCode;
 
 use kuantum::ddc::libddcutil::LibDdcutil;
 use kuantum::ddc::{DdcBackend, DdcDisplay};
+use kuantum::engine::{self, EngineHandle};
+use kuantum::plasma::fake::FakePlasma;
 use kuantum::plasma::wayland::WaylandPlasma;
 use kuantum::plasma::{OutputChange, Plasma, PlasmaError, PlasmaScreen};
-use kuantum::{dbus, log, plasma, state};
+use kuantum::{dbus, log, plasma, settings};
+use std::sync::Arc;
 use tokio::signal::unix::{Signal, SignalKind, signal};
 use tokio::sync::watch;
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
@@ -34,7 +37,7 @@ async fn main() -> ExitCode {
 
     // Without Plasma the service still runs, with no screens.
     let plasma = tokio::select! {
-        connected = WaylandPlasma::connect() => connected.inspect_err(|err| tracing::error!("{err}")).ok(),
+        connected = WaylandPlasma::connect() => connected.inspect_err(|err| tracing::error!("{err}")).ok().map(Arc::new),
         _ = term.recv() => return stopping(),
         _ = int.recv() => return stopping(),
     };
@@ -47,9 +50,15 @@ async fn main() -> ExitCode {
         }
     };
 
-    let (_state_tx, state_rx) = watch::channel(state::empty_state_json());
+    // Without Plasma, a Plasma with no screens. Without libddcutil (it
+    // can't start), detection logs why and finds no displays.
+    let screens: Arc<dyn Plasma> = match &plasma {
+        Some(plasma) => plasma.clone(),
+        None => Arc::new(FakePlasma::new(Vec::new())),
+    };
+    let (engine, state_rx) = engine::start(screens, LibDdcutil::get(), settings::config_dir());
     let conn = tokio::select! {
-        served = serve(state_rx.clone()) => match served {
+        served = serve(engine, state_rx.clone()) => match served {
             Ok(conn) => conn,
             Err(err) => {
                 tracing::error!("{err}");
@@ -161,10 +170,10 @@ fn stop_signals() -> std::io::Result<(Signal, Signal)> {
 }
 
 /// Serves the interface on the session bus and takes the bus name.
-async fn serve(state: watch::Receiver<String>) -> Result<zbus::Connection, String> {
+async fn serve(engine: EngineHandle, state: watch::Receiver<String>) -> Result<zbus::Connection, String> {
     let conn = zbus::connection::Builder::session()
         .map_err(|err| format!("cannot connect to the session bus: {err}"))?
-        .serve_at(dbus::OBJECT_PATH, dbus::KuantumInterface::new(state))
+        .serve_at(dbus::OBJECT_PATH, dbus::KuantumInterface::new(engine, state))
         .map_err(|err| format!("cannot serve {}: {err}", dbus::OBJECT_PATH))?
         .build()
         .await

@@ -1,11 +1,13 @@
-//! Wires the service to the session bus (AC-MON-008.1 to 008.3). No logic
-//! lives here: the state document comes from the engine through a watch
-//! channel.
+//! Wires the service to the session bus (AC-MON-008.1 to 008.5). No logic
+//! lives here: requests go to the engine, and the state document comes from
+//! it through a watch channel.
 
 use futures_util::StreamExt;
 use tokio::sync::watch;
 use zbus::Connection;
 use zbus::object_server::SignalEmitter;
+
+use crate::engine::{EngineError, EngineHandle};
 
 /// The service's bus name.
 pub const BUS_NAME: &str = "org.hexmode.Kuantum";
@@ -17,13 +19,20 @@ pub const INTERFACE_VERSION: u32 = 1;
 
 /// The `org.hexmode.Kuantum1` interface.
 pub struct KuantumInterface {
+    engine: EngineHandle,
     state: watch::Receiver<String>,
 }
 
 impl KuantumInterface {
-    pub fn new(state: watch::Receiver<String>) -> Self {
-        Self { state }
+    pub fn new(engine: EngineHandle, state: watch::Receiver<String>) -> Self {
+        Self { engine, state }
     }
+}
+
+/// A refusal as the D-Bus error `InvalidArgs` with its message
+/// (AC-MON-008.5).
+fn refused(err: EngineError) -> zbus::fdo::Error {
+    zbus::fdo::Error::InvalidArgs(err.to_string())
 }
 
 #[zbus::interface(name = "org.hexmode.Kuantum1")]
@@ -43,6 +52,26 @@ impl KuantumInterface {
     /// The current state document.
     fn get_state(&self) -> String {
         self.state.borrow().clone()
+    }
+
+    /// Sets one screen's main slider to a level 0–100.
+    async fn set_level(&self, output: &str, level: i32) -> zbus::fdo::Result<()> {
+        self.engine.set_level(output, level).await.map_err(refused)
+    }
+
+    /// Starts a drag of the All monitors slider from the current levels.
+    async fn begin_all_drag(&self) {
+        self.engine.begin_all_drag().await;
+    }
+
+    /// Moves the All monitors slider to a level 0–100.
+    async fn set_all_level(&self, level: i32) -> zbus::fdo::Result<()> {
+        self.engine.set_all_level(level).await.map_err(refused)
+    }
+
+    /// Reads every DDC/CI screen's brightness again, in the background.
+    async fn refresh(&self) {
+        self.engine.refresh().await;
     }
 
     /// Sent with the new state document each time it changes.
@@ -84,7 +113,13 @@ pub async fn wait_for_disconnect(conn: &Connection) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ddc::fake::{FakeDdc, FakeDisplay};
+    use crate::engine;
+    use crate::plasma::PlasmaScreen;
+    use crate::plasma::fake::FakePlasma;
+    use std::sync::Arc;
     use std::time::Duration;
+    use tempfile::TempDir;
     use tokio::net::UnixStream;
     use zbus::connection::Builder;
     use zbus::proxy::CacheProperties;
@@ -96,6 +131,10 @@ mod tests {
         #[zbus(property)]
         fn interface_version(&self) -> zbus::Result<u32>;
         fn get_state(&self) -> zbus::Result<String>;
+        fn set_level(&self, output: &str, level: i32) -> zbus::Result<()>;
+        fn begin_all_drag(&self) -> zbus::Result<()>;
+        fn set_all_level(&self, level: i32) -> zbus::Result<()>;
+        fn refresh(&self) -> zbus::Result<()>;
         #[zbus(signal)]
         fn state_changed(&self, state: String) -> zbus::Result<()>;
     }
@@ -103,12 +142,22 @@ mod tests {
     /// A server serving the interface and a client, on a private
     /// peer-to-peer connection.
     async fn pair(state: watch::Receiver<String>) -> (Connection, KuantumProxy<'static>) {
+        // The engine of a machine without screens; the tests set the
+        // document themselves.
+        // No screens, so it never writes its settings.
+        let dir = TempDir::new().unwrap();
+        let (engine, _) =
+            engine::start(Arc::new(FakePlasma::new(vec![])), Arc::new(FakeDdc::default()), dir.path().to_owned());
+        pair_with(engine, state).await
+    }
+
+    async fn pair_with(engine: EngineHandle, state: watch::Receiver<String>) -> (Connection, KuantumProxy<'static>) {
         let (a, b) = UnixStream::pair().unwrap();
         let server = Builder::unix_stream(a)
             .server(zbus::Guid::generate())
             .unwrap()
             .p2p()
-            .serve_at(OBJECT_PATH, KuantumInterface::new(state))
+            .serve_at(OBJECT_PATH, KuantumInterface::new(engine, state))
             .unwrap()
             .build();
         let client = Builder::unix_stream(b).p2p().build();
@@ -178,5 +227,70 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(2), wait_for_disconnect(&server))
             .await
             .expect("disconnect not noticed");
+    }
+
+    /// The owner's machine behind the interface.
+    async fn owners_machine() -> (FakeDdc, Connection, KuantumProxy<'static>, watch::Receiver<String>, TempDir) {
+        let plasma = Arc::new(FakePlasma::new(vec![PlasmaScreen::test("DP-2"), PlasmaScreen::test("DP-3")]));
+        let ddc = FakeDdc::new(vec![FakeDisplay::new(8), FakeDisplay::new(9)]);
+        let dir = TempDir::new().unwrap();
+        let (engine, state) = engine::start(plasma, Arc::new(ddc.clone()), dir.path().to_owned());
+        let (server, proxy) = pair_with(engine, state.clone()).await;
+        (ddc, server, proxy, state, dir)
+    }
+
+    #[tokio::test]
+    async fn ac_mon_008_4_set_level_over_dbus() {
+        let (ddc, server, proxy, state, _dir) = owners_machine().await;
+        let mut signals = proxy.receive_state_changed().await.unwrap();
+        tokio::spawn(emit_state_changes(server, state));
+        proxy.set_level("DP-2", 20).await.unwrap();
+        let level = |doc: &str| serde_json::from_str::<serde_json::Value>(doc).unwrap()["screens"][0]["level"].clone();
+        assert_eq!(level(&proxy.get_state().await.unwrap()), 20);
+        loop {
+            let signal = tokio::time::timeout(Duration::from_secs(2), signals.next()).await.expect("no StateChanged");
+            if level(&signal.unwrap().args().unwrap().state) == 20 {
+                break;
+            }
+        }
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while ddc.writes(8).last() != Some(&20) {
+            assert!(std::time::Instant::now() < deadline, "no write: {:?}", ddc.writes(8));
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    #[tokio::test]
+    async fn ac_mon_008_4_drag_and_refresh_over_dbus() {
+        let (ddc, _server, proxy, _state, _dir) = owners_machine().await;
+        proxy.begin_all_drag().await.unwrap();
+        proxy.set_all_level(70).await.unwrap();
+        let levels = |doc: &str| {
+            let doc: serde_json::Value = serde_json::from_str(doc).unwrap();
+            (doc["screens"][0]["level"].clone(), doc["screens"][1]["level"].clone())
+        };
+        assert_eq!(levels(&proxy.get_state().await.unwrap()), (70.into(), 70.into()));
+        proxy.refresh().await.unwrap();
+        assert!(ddc.writes(9).len() <= 1);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_008_5_refusal_is_dbus_error() {
+        let (_ddc, _server, proxy, _state, _dir) = owners_machine().await;
+        let before = proxy.get_state().await.unwrap();
+        for (result, message) in [
+            (proxy.set_level("HDMI-9", 10).await, "No screen HDMI-9"),
+            (proxy.set_level("DP-2", 101).await, "Level must be 0 to 100"),
+            (proxy.set_all_level(-5).await, "Level must be 0 to 100"),
+        ] {
+            match result {
+                Err(zbus::Error::MethodError(name, text, _)) => {
+                    assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+                    assert_eq!(text.as_deref(), Some(message));
+                }
+                other => panic!("expected InvalidArgs, got {other:?}"),
+            }
+        }
+        assert_eq!(proxy.get_state().await.unwrap(), before);
     }
 }
