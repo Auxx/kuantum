@@ -147,6 +147,7 @@ impl LibDdcutil {
     fn describe(bus: u32, info: &ffi::DDCA_Display_Info) -> DdcDisplay {
         let mut display = DdcDisplay {
             bus,
+            mfg: c_field(&info.mfg_id),
             model: c_field(&info.model_name),
             serial: c_field(&info.sn),
             edid_hash: edid::hash(&info.edid_bytes),

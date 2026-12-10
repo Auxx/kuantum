@@ -1,18 +1,12 @@
 //! The state document the service sends to the widget (AC-MON-008.3).
 
+use crate::engine::doc::{self, View};
+use crate::settings::Settings;
+
 /// The state document before anything is known: no screens, no displays,
 /// the default settings.
 pub fn empty_state_json() -> String {
-    serde_json::json!({
-        "version": env!("CARGO_PKG_VERSION"),
-        "differenceMode": "keep-gap",
-        "ownKeys": true,
-        "plasmaDdcCi": false,
-        "allLevel": null,
-        "screens": [],
-        "displays": [],
-    })
-    .to_string()
+    doc::build(&View { settings: &Settings::default(), screens: Vec::new(), displays: &[] }).to_string()
 }
 
 #[cfg(test)]

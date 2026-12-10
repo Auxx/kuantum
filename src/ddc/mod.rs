@@ -19,6 +19,8 @@ use serde::Serialize;
 pub struct DdcDisplay {
     /// The `N` of `/dev/i2c-N`.
     pub bus: u32,
+    /// The EDID's three-letter manufacturer ID (`HKC`).
+    pub mfg: String,
     pub model: String,
     pub serial: String,
     /// `edid::hash` of the EDID's base block.
