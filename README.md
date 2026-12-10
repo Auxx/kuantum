@@ -42,6 +42,23 @@ journalctl --user -t kuantum
 Only one copy runs at a time: a second one logs "Kuantum is already
 running" and exits.
 
+To try the widget, install it and the service from the checkout for your
+user:
+
+```sh
+scripts/dev-install.sh
+```
+
+It builds the service, lets the session's D-Bus start it from
+`target/debug/kuantum` (a service file in `~/.local/share/dbus-1/services`),
+installs the widget with `kpackagetool6` and restarts Plasma's shell. Kuantum's
+tray icon then shows in the system tray; if it doesn't, enable **Kuantum** in
+the System Tray settings once. Run the script again after each change: it
+stops the running service so the next call starts the new build.
+
+`scripts/dev-uninstall.sh` removes the widget and the service file and
+restarts Plasma's shell.
+
 ## Monitor permissions
 
 The service talks to monitors over DDC/CI through `/dev/i2c-*`, so the
