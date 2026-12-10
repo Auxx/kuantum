@@ -649,15 +649,22 @@ impl Engine {
 
     /// Sends `changes` to Plasma one after the other, stopping at the
     /// first refusal, and answers `pending` through [`Engine::on_applied`].
+    /// The first is queued with Plasma here, so requests reach Plasma in
+    /// the order the engine handles them.
     fn send_changes(&self, output: String, changes: Vec<OutputChange>, pending: Pending) {
+        let mut changes = changes.into_iter();
+        let first = changes.next().map(|change| self.plasma.apply(&output, change));
         let (plasma, applied) = (self.plasma.clone(), self.applied_tx.clone());
         tokio::spawn(async move {
-            let mut result = Ok(());
+            let mut result = match first {
+                Some(answer) => answer.await.unwrap_or(Err(PlasmaError::Gone)),
+                None => Ok(()),
+            };
             for change in changes {
-                result = plasma.apply(&output, change).await.unwrap_or(Err(PlasmaError::Gone));
                 if result.is_err() {
                     break;
                 }
+                result = plasma.apply(&output, change).await.unwrap_or(Err(PlasmaError::Gone));
             }
             let _ = applied.send(Applied { output, result, request: Some(pending) });
         });
@@ -1808,5 +1815,21 @@ mod tests {
         rig.engine.set_hdr("DP-2", false).await.unwrap();
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(rig.ddc.writes(8).is_empty());
+    }
+
+    #[tokio::test]
+    async fn changes_reach_plasma_in_request_order() {
+        let (screens, displays) = owners_machine();
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(screens, displays);
+        detect(&mut engine, &mut detected).await;
+        let plasma = engine.plasma.clone();
+        for percent in [40, 41] {
+            let (reply, _) = oneshot::channel();
+            engine.handle(Command::Change { output: String::from("DP-2"), request: Request::Software(percent), reply });
+        }
+        // Queued with Plasma as the engine handles each request, not later
+        // from a task whose turn may come after the next request's.
+        let applied: Vec<_> = plasma.screens().borrow()[0].brightness_percent.into_iter().collect();
+        assert_eq!(applied, [41]);
     }
 }
