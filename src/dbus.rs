@@ -257,8 +257,20 @@ mod tests {
     async fn owners_machine() -> (FakeDdc, Connection, KuantumProxy<'static>, watch::Receiver<String>, TempDir) {
         let plasma = Arc::new(FakePlasma::new(vec![PlasmaScreen::test("DP-2"), PlasmaScreen::test("DP-3")]));
         let ddc = FakeDdc::new(vec![FakeDisplay::new(8), FakeDisplay::new(9)]);
+        // Slower than nothing, so a test that doesn't wait for detection
+        // fails every time rather than on a slow machine only.
+        ddc.set_detect_delay(Duration::from_millis(50));
         let dir = TempDir::new().unwrap();
-        let (engine, state) = engine::start(plasma, Arc::new(ddc.clone()), dir.path().to_owned());
+        let (engine, mut state) = engine::start(plasma, Arc::new(ddc.clone()), dir.path().to_owned());
+        // Requests for a screen still detecting are refused (AC-MON-002.4).
+        let detected = |doc: &String| {
+            let doc: serde_json::Value = serde_json::from_str(doc).unwrap();
+            doc["screens"].as_array().unwrap().iter().all(|s| s["detecting"] == false)
+        };
+        tokio::time::timeout(Duration::from_secs(5), state.wait_for(detected))
+            .await
+            .expect("detection never ended")
+            .unwrap();
         let (server, proxy) = pair_with(engine, state.clone()).await;
         (ddc, server, proxy, state, dir)
     }
