@@ -28,9 +28,9 @@ _(My call.)_
 ```
 Simple mode                  Advanced mode               Left expanded
 ┌─────────────────────────┐  ┌─────────────────────────┐  ┌─────────────────────────┐
-│ Kuantum             📌  │  │ Kuantum             📌  │  │ Kuantum             📌  │  ← Plasma's tray header
+│ Kuantum          ⚙  📌  │  │ Kuantum          ⚙  📌  │  │ Kuantum          ⚙  📌  │  ← Plasma's tray header
 ├─────────────────────────┤  ├─────────────────────────┤  ├─────────────────────────┤
-│ Advanced [ ○]        ⚙  │  │ Advanced [● ]        ⚙  │  │ Advanced [● ]        ⚙  │  ← Kuantum's toolbar
+│ Advanced [ ○]           │  │ Advanced [● ]           │  │ Advanced [● ]           │  ← Kuantum's toolbar
 │                         │  │ Left       DDC/CI    ⌄  │  │ Left       DDC/CI    ⌃  │
 │ ☀ All monitors          │  │ ━━━━━○──────────── 30   │  │  DDC/CI brightness      │
 │ ━━━━━━━━○────────── 45  │  │ Right      DDC/CI    ⌄  │  │  ━━━━━○─────────── 30   │
@@ -46,25 +46,25 @@ Simple mode                  Advanced mode               Left expanded
                                                           └─────────────────────────┘
 ```
 
-Plasma draws the header (the widget's name and the pin) for every tray
-widget; everything under it is Kuantum's.
+Plasma draws the header (the widget's name, the Configure button and the
+pin) for every tray widget; everything under it is Kuantum's.
 
 ## REQ-POP-001: Toolbar
 
-Under the system tray's header, Kuantum's toolbar holds the Advanced switch
-and the Settings button. (Owner decision, 2026-12-09; remembering the switch
-is _(My call.)_)
+Under the system tray's header, Kuantum's toolbar holds the Advanced switch.
+(Owner decision, 2026-12-09; remembering the switch is _(My call.)_ The
+Settings button was dropped by owner decision, 2026-12-10: the header's
+Configure button already opens the same window.)
 
 **Acceptance criteria**
 
-- **AC-POP-001.1** The toolbar is one row: a switch labelled **Advanced** on
-  the left, and on the right an icon-only button with the `configure` icon,
-  the tooltip **Settings** and the accessible name **Settings**. It is hidden
-  while the popup shows a message about the service instead of the sliders
-  (AC-POP-007.1, .2, .6), and shown otherwise, **No screens found**
-  included.
-- **AC-POP-001.2** The Settings button opens the Configure Kuantum window
-  (REQ-SET) and closes nothing else.
+- **AC-POP-001.1** The toolbar is one row with a switch labelled
+  **Advanced** on the left. It is hidden while the popup shows a message
+  about the service instead of the sliders (AC-POP-007.1, .2, .6), and
+  shown otherwise, **No screens found** included.
+- **AC-POP-001.2** The toolbar has no Settings button: the Configure button
+  Plasma draws in the system tray's header opens the Configure Kuantum
+  window (REQ-SET).
 - **AC-POP-001.3** The Advanced switch is off the first time the widget is
   added. Its position is saved in the widget's configuration
   (`advanced`), so the popup opens in the same mode after closing it,
@@ -254,8 +254,8 @@ goes away. (D-1.2, D-1.3; texts _(My call.)_)
   (AC-MON-008.5).
 - **AC-POP-007.5** A screen whose `warning` isn't `null` shows the
   `dialog-warning` icon and the widget's own text **Not responding over
-  DDC/CI** (not the service's string, which bypasses `i18n()`) next to its
-  name in Advanced mode. In Simple mode the same icon and **`<name>`: Not
+  DDC/CI** (not the service's string, which bypasses `i18n()`) on its own
+  line under its name in Advanced mode, so the name isn't cut short. In Simple mode the same icon and **`<name>`: Not
   responding over DDC/CI** show under the All monitors slider, one line per
   such screen. The warning goes when the service clears it.
 - **AC-POP-007.6** Until the first answer from the service arrives, the

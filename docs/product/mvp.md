@@ -192,9 +192,10 @@ units), as in the [mockup](#popup-mockup).
 **Toolbar.**
 
 - Under the system tray's header (which Plasma draws), Kuantum's toolbar
-  has the **Advanced** switch on the left and a **Settings** button (the
-  `configure` icon, tooltip "Settings") on the right. Settings opens the
-  Configure Kuantum window (area 4). (Owner decision, 2026-12-09.)
+  has the **Advanced** switch on the left. (Owner decision, 2026-12-09.)
+  The header's own Configure button opens the Configure Kuantum window
+  (area 4), so the toolbar has no Settings button. (Owner decision,
+  2026-12-10.)
 - The Advanced switch is off by default, and the popup remembers it.
   _(My call for remembering.)_
 
@@ -262,9 +263,9 @@ units), as in the [mockup](#popup-mockup).
 ```
 Simple mode                  Advanced mode               Left expanded
 ┌─────────────────────────┐  ┌─────────────────────────┐  ┌─────────────────────────┐
-│ Kuantum             📌  │  │ Kuantum             📌  │  │ Kuantum             📌  │  ← Plasma's tray header
+│ Kuantum          ⚙  📌  │  │ Kuantum          ⚙  📌  │  │ Kuantum          ⚙  📌  │  ← Plasma's tray header
 ├─────────────────────────┤  ├─────────────────────────┤  ├─────────────────────────┤
-│ Advanced [ ○]        ⚙  │  │ Advanced [● ]        ⚙  │  │ Advanced [● ]        ⚙  │  ← Kuantum's toolbar
+│ Advanced [ ○]           │  │ Advanced [● ]           │  │ Advanced [● ]           │  ← Kuantum's toolbar
 │                         │  │ Left       DDC/CI    ⌄  │  │ Left                 ⌃  │
 │ ☀ All monitors          │  │ ━━━━━○──────────── 30   │  │  DDC/CI brightness      │
 │ ━━━━━━━━○────────── 45  │  │ Right      DDC/CI    ⌄  │  │  ━━━━━○─────────── 30   │
@@ -321,8 +322,8 @@ the keys exist. The keys and scrolling below go through it.
 
 **The Configure Kuantum window.**
 
-- The toolbar's Settings button opens Plasma's standard configuration
-  window for the widget, with three pages: **Monitors**, **KDE
+- The Configure button in the system tray's header opens Plasma's standard
+  configuration window for the widget, with three pages: **Monitors**, **KDE
   Integration** and **About**. (Owner decision for the pages, 2026-12-09;
   using Plasma's window is my call.)
 - Changes apply as soon as they are made; there is nothing to apply or
@@ -490,7 +491,7 @@ owner reviews it before that area is built. _(My call.)_
 | --------------------------- | ----------- | ----- |
 | 0. Technical checks         | Done        | Plasma output, libddcutil and Plasma's desktop services checked; the owner reads the three reports before step 1 |
 | 1. Screens and DDC/CI       | In progress | Requirements written; service skeleton; levels; settings store; Plasma screens; Plasma requests; DDC/CI displays; DDC/CI workers; pairing; engine; detection and hotplug. Owner checked the service; REQ-MON-007 requests come with plan 21 |
-| 2. Popup                    | In progress | Requirements written; widget skeleton; simple mode |
+| 2. Popup                    | In progress | Requirements written; widget skeleton; simple mode; Advanced mode |
 | 3. Keys and scrolling       | Not started |       |
 | 4. Settings                 | Not started |       |
 | 5. Packages                 | Not started |       |
