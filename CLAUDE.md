@@ -19,5 +19,24 @@
 - Architecture: `docs/architecture/overview.md` - entry point to the
   architecture documents (IDs A-x.y, each document owns one range).
 
+## Commit messages and pull request titles
+
+Pull requests are squash-merged, so their titles become the commits on
+`master`. The changelog is generated from those commits. Write every commit
+message and pull request title as a plain sentence for users, not in the
+_Conventional Commits_ style:
+
+- No type or scope prefixes such as `feat:`, `fix(packaging):`, `docs:` or
+  `ci:`.
+- Start with a capital letter, use no full stop at the end, and say what
+  changed from the user's point of view, in the glossary's terms.
+- Good: `Full screen covers the whole screen again`,
+  `File → Open URL… plays http(s) links`.
+- Bad: `fix: full screen covers the whole screen again`,
+  `feat(ui): open URL dialog`.
+
+Older commits and plans in `docs/superpowers/plans/` use the old style; do not
+copy it.
+
 Rules marked _(My call.)_ were decided without explicit confirmation and can be
 revisited cheaply.

@@ -23,7 +23,9 @@ errors, the tests, `qmllint` on the widget, building the source RPM, and the
 version check (REQ-REL-002). _(My call for the list.)_ Each check joins the PR
 checks in the plan that first gives it something to check (`qmllint` with the
 widget, the source RPM with the RPM spec, the version check with the release
-tool).
+tool). Before them, on a pull request, the title check fails if the title is
+in the _Conventional Commits_ style, since titles become the commits on
+`master` that the changelog is made from. (Owner decision, 2026-12-10.)
 
 **Acceptance criteria**
 
@@ -36,6 +38,10 @@ tool).
   every QML file under `widget/`, a build of the source RPM from the RPM
   spec, and the version check, and fail if any one of them fails.
 - **AC-REL-001.4** The PR checks pass on `master` (exit criterion 5).
+- **AC-REL-001.5** On a pull request, the title check runs first; if the title
+  starts with a lowercase type, an optional scope in brackets, an optional `!`
+  and `: ` (such as `fix:` or `feat(ui):`), it fails and the other checks do
+  not run. A push to `master` has no title check.
 
 ## REQ-REL-002: Version
 
