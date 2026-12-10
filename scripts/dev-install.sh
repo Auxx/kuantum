@@ -20,7 +20,7 @@ SERVICE
 # The bus doesn't see a services folder it didn't have at login without this.
 busctl --user call org.freedesktop.DBus /org/freedesktop/DBus org.freedesktop.DBus ReloadConfig
 
-if kpackagetool6 -t Plasma/Applet --list | grep -qx 'org.hexmode.kuantum'; then
+if kpackagetool6 -t Plasma/Applet --show org.hexmode.kuantum >/dev/null 2>&1; then
     kpackagetool6 -t Plasma/Applet --upgrade "$repo/widget"
 else
     kpackagetool6 -t Plasma/Applet --install "$repo/widget"

@@ -4,6 +4,7 @@
 # Plasma gives every widget those as context properties, which qmllint can't
 # see.
 set -euo pipefail
+export LC_ALL=C.UTF-8
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 qmllint=${QMLLINT:-$(command -v qmllint-qt6 || command -v qmllint || echo /usr/lib64/qt6/bin/qmllint)}
@@ -15,7 +16,10 @@ jq -e .files <<<"$report" >/dev/null || { echo "qmllint gave no report" >&2; exi
 failed=0
 while IFS=$'\t' read -r file id line column offset length type message; do
     if [[ $id == unqualified ]]; then
-        name=$(tail -c +"$((offset + 1))" "$file" | head -c "$length")
+        # qmllint's offset counts characters, so the file is sliced as text
+        # (in a UTF-8 locale), not as bytes.
+        content=$(<"$file")
+        name=${content:offset:length}
         [[ $name =~ ^i18n[a-z]*$ ]] && continue
     fi
     echo "${file#"$repo"/}:$line:$column: $type: $message [$id]"
