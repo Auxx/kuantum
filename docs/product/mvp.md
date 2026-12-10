@@ -491,7 +491,7 @@ owner reviews it before that area is built. _(My call.)_
 | --------------------------- | ----------- | ----- |
 | 0. Technical checks         | Done        | Plasma output, libddcutil and Plasma's desktop services checked; the owner reads the three reports before step 1 |
 | 1. Screens and DDC/CI       | Done        | Requirements written; service skeleton; levels; settings store; Plasma screens; Plasma requests; DDC/CI displays; DDC/CI workers; pairing; engine; detection and hotplug; software and HDR requests. Owner checked the service |
-| 2. Popup                    | In progress | Requirements written; widget skeleton; simple mode; Advanced mode; expanded view |
+| 2. Popup                    | In progress | Requirements written; widget skeleton; simple mode; Advanced mode; expanded view; tooltip and refresh on open. Owner check pending |
 | 3. Keys and scrolling       | Not started |       |
 | 4. Settings                 | Not started |       |
 | 5. Packages                 | Not started |       |
