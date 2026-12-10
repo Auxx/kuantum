@@ -1,6 +1,6 @@
 //! The engine's task and its handle.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -92,16 +92,28 @@ impl EngineHandle {
     }
 }
 
-/// Starts the engine on the current tokio runtime. It detects the DDC/CI
-/// displays, pairs them with Plasma's screens and then serves requests
-/// until every handle is dropped. The receiver carries the state document,
-/// from the start: until detection ends every screen but a laptop panel is
-/// `detecting`.
+/// Starts the engine on the current tokio runtime: [`prepare`], then
+/// [`Starter::start`].
 pub fn start(
     plasma: Arc<dyn Plasma>,
     ddc: Arc<dyn DdcBackend>,
     config_dir: PathBuf,
 ) -> (EngineHandle, watch::Receiver<String>) {
+    let (handle, state, starter) = prepare(plasma, ddc, config_dir);
+    starter.start();
+    (handle, state)
+}
+
+/// The engine before it runs: its handle takes requests, which wait, and
+/// the receiver carries the document, in which every screen but a laptop
+/// panel is `detecting`. Nothing is detected or saved until
+/// [`Starter::start`], so a service that can't take its bus name never
+/// touches a display or the settings.
+pub fn prepare(
+    plasma: Arc<dyn Plasma>,
+    ddc: Arc<dyn DdcBackend>,
+    config_dir: PathBuf,
+) -> (EngineHandle, watch::Receiver<String>, Starter) {
     let (commands_tx, commands) = mpsc::unbounded_channel();
     let (events_tx, events) = mpsc::unbounded_channel();
     let (applied_tx, applied) = mpsc::unbounded_channel();
@@ -117,6 +129,7 @@ pub fn start(
         pairings: BTreeMap::new(),
         workers: BTreeMap::new(),
         ddc_values: BTreeMap::new(),
+        written_since_refresh: BTreeSet::new(),
         states: BTreeMap::new(),
         drag: None,
         detecting: true,
@@ -128,13 +141,35 @@ pub fn start(
     engine.sync_screens();
     engine.publish();
     let state = engine.state_tx.subscribe();
-    tokio::spawn(engine.run(ddc, screens_rx, commands, events, applied));
-    (EngineHandle { commands: commands_tx }, state)
+    let starter = Starter { engine, ddc, screens_rx, commands, events, applied };
+    (EngineHandle { commands: commands_tx }, state, starter)
+}
+
+/// Starts a prepared engine.
+pub struct Starter {
+    engine: Engine,
+    ddc: Arc<dyn DdcBackend>,
+    screens_rx: watch::Receiver<Vec<PlasmaScreen>>,
+    commands: mpsc::UnboundedReceiver<Command>,
+    events: mpsc::UnboundedReceiver<WorkerEvent>,
+    applied: mpsc::UnboundedReceiver<Applied>,
+}
+
+impl Starter {
+    /// Runs the engine on the current tokio runtime: it detects the DDC/CI
+    /// displays, pairs them with Plasma's screens and then serves requests
+    /// until every handle is dropped.
+    pub fn start(self) {
+        let Starter { engine, ddc, screens_rx, commands, events, applied } = self;
+        tokio::spawn(engine.run(ddc, screens_rx, commands, events, applied));
+    }
 }
 
 /// What the engine keeps of one screen.
 struct ScreenState {
     kind: Kind,
+    /// The bus of the display a `ddcci` screen's level comes from.
+    bus: Option<u32>,
     /// The main slider's level (AC-MON-004.4).
     level: Option<u8>,
     /// The brightness `level` stands for: what the engine last sent, or the
@@ -174,6 +209,9 @@ struct Engine {
     workers: BTreeMap<u32, Worker>,
     /// `(current, max)` per bus, as last read or written.
     ddc_values: BTreeMap<u32, (u16, u16)>,
+    /// Buses written to since their last Refresh: a read then may have
+    /// started before the write and is ignored.
+    written_since_refresh: BTreeSet<u32>,
     /// By output name.
     states: BTreeMap<String, ScreenState>,
     drag: Option<Drag>,
@@ -318,7 +356,7 @@ impl Engine {
     }
 
     /// Brings the screen states in line with Plasma's screens: new screens
-    /// and screens whose kind changed get their level from their
+    /// and screens whose kind or display changed get their level from their
     /// brightness; Plasma's brightness, when it differs from what the
     /// engine sent and nothing is in flight, moves the level of a
     /// `software` or `backlight` screen (AC-MON-004.4).
@@ -326,15 +364,17 @@ impl Engine {
         let mut states = std::mem::take(&mut self.states);
         for screen in &self.screens {
             let kind = self.kind_of(screen);
+            let bus = self.ddc_bus(&screen.output);
             let range = self.range(&screen.output);
             let fresh = || {
-                let ddc_value = self.ddc_bus(&screen.output).and_then(|bus| self.ddc_values.get(&bus).copied());
+                let ddc_value = bus.and_then(|bus| self.ddc_values.get(&bus).copied());
                 let basis = match kind {
                     Kind::Ddcci => ddc_value.map(|(value, _)| value),
                     Kind::Backlight | Kind::Software => screen.brightness_percent.map(u16::from),
                 };
                 ScreenState {
                     kind,
+                    bus,
                     level: doc::brightness_level(kind, ddc_value, screen, range),
                     basis,
                     not_responding: false,
@@ -342,7 +382,7 @@ impl Engine {
                 }
             };
             match states.get_mut(&screen.output) {
-                Some(state) if state.kind == kind => {
+                Some(state) if state.kind == kind && state.bus == bus => {
                     let reported = screen.brightness_percent.map(u16::from);
                     if kind != Kind::Ddcci && state.in_flight == 0 && reported != state.basis {
                         state.level = doc::brightness_level(kind, None, screen, range);
@@ -409,6 +449,7 @@ impl Engine {
                 let value = levels::level_to_value(level, range, max);
                 state.basis = Some(value);
                 worker.write(value);
+                self.written_since_refresh.insert(bus);
             }
             Kind::Backlight | Kind::Software => {
                 // At most 100, so it fits.
@@ -454,8 +495,11 @@ impl Engine {
 
     fn refresh(&mut self) {
         for output in self.states.keys() {
-            if let Some(worker) = self.ddc_bus(output).and_then(|bus| self.workers.get(&bus)) {
+            if let Some(bus) = self.ddc_bus(output)
+                && let Some(worker) = self.workers.get(&bus)
+            {
                 worker.refresh();
+                self.written_since_refresh.remove(&bus);
             }
         }
     }
@@ -474,8 +518,12 @@ impl Engine {
                 self.set_not_responding(bus, false);
             }
             WorkerEvent::Read { bus, value, max } => {
-                self.ddc_values.insert(bus, (value, max));
                 self.set_not_responding(bus, false);
+                if self.written_since_refresh.contains(&bus) {
+                    // It may have read the value from before the write.
+                    return;
+                }
+                self.ddc_values.insert(bus, (value, max));
                 let Some(output) = self.output_on(bus) else { return };
                 let range = self.range(&output);
                 if let Some(state) = self.states.get_mut(&output)
@@ -518,7 +566,14 @@ impl Engine {
         if let Err(err) = applied.result {
             tracing::warn!("{}: brightness change failed: {err}", applied.output);
         }
-        self.sync_screens();
+        // Plasma's screens show the change by the time it answers, but
+        // their update may not have reached the engine yet.
+        let latest = self.plasma.screens().borrow().clone();
+        if latest != self.screens {
+            self.on_screens(latest);
+        } else {
+            self.sync_screens();
+        }
     }
 
     fn on_screens(&mut self, screens: Vec<PlasmaScreen>) {
@@ -934,5 +989,68 @@ mod tests {
         rig.engine.set_all_level(45).await.unwrap();
         rig.last_applied("DP-2", 30).await;
         rig.last_applied("DP-3", 60).await;
+    }
+
+    /// An engine not yet running, for driving its methods by hand, with
+    /// its settings folder.
+    fn prepared(screens: Vec<PlasmaScreen>, displays: Vec<FakeDisplay>) -> (Starter, TempDir) {
+        let dir = TempDir::new().unwrap();
+        let plasma = Arc::new(FakePlasma::new(screens));
+        let (_, _, starter) = prepare(plasma, Arc::new(FakeDdc::new(displays)), dir.path().to_owned());
+        (starter, dir)
+    }
+
+    #[tokio::test]
+    async fn prepared_engine_waits_for_start() {
+        let (screens, displays) = owners_machine();
+        let dir = TempDir::new().unwrap();
+        let plasma = Arc::new(FakePlasma::new(screens));
+        let (engine, mut state, starter) = prepare(plasma, Arc::new(FakeDdc::new(displays)), dir.path().to_owned());
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(!dir.path().join(settings::FILE_NAME).exists(), "no detection, nothing saved");
+        assert!(serde_json::from_str::<Value>(&state.borrow()).unwrap()["screens"][0]["detecting"] == true);
+        starter.start();
+        engine.refresh().await;
+        tokio::time::timeout(WAIT, state.wait_for(|doc| doc.contains("i2c-8"))).await.unwrap().unwrap();
+        assert!(settings::load(dir.path()).screens["DP-2"].pairing.is_some());
+    }
+
+    #[tokio::test]
+    async fn read_overtaken_by_write_keeps_level() {
+        let (screens, displays) = owners_machine();
+        let (Starter { mut engine, ddc, .. }, _dir) = prepared(screens, displays);
+        engine.detect(ddc).await;
+        engine.refresh();
+        engine.set_level("DP-2", 70).unwrap();
+        // The read started before the write and reports the old value.
+        engine.on_worker_event(WorkerEvent::Read { bus: 8, value: 50, max: 100 });
+        assert_eq!(engine.states["DP-2"].level, Some(70));
+        // A read after a later Refresh counts again.
+        engine.refresh();
+        engine.on_worker_event(WorkerEvent::Read { bus: 8, value: 30, max: 100 });
+        assert_eq!(engine.states["DP-2"].level, Some(30));
+    }
+
+    #[tokio::test]
+    async fn applied_before_screens_update_keeps_level() {
+        let (Starter { mut engine, ddc, .. }, _dir) = prepared(vec![software("DP-2", 40)], vec![]);
+        engine.detect(ddc).await;
+        engine.set_level("DP-2", 70).unwrap();
+        // Plasma answers before the engine has seen its new screens.
+        engine.on_applied(Applied { output: String::from("DP-2"), result: Ok(()) });
+        assert_eq!(engine.states["DP-2"].level, Some(70));
+    }
+
+    #[tokio::test]
+    async fn other_display_resets_level() {
+        let (screens, _) = owners_machine();
+        let displays = vec![FakeDisplay::new(8), FakeDisplay { brightness: 90, ..FakeDisplay::new(9) }];
+        let (Starter { mut engine, ddc, .. }, _dir) = prepared(screens, displays);
+        engine.detect(ddc).await;
+        assert_eq!((engine.states["DP-2"].level, engine.states["DP-3"].level), (Some(50), Some(90)));
+        engine.pairings.get_mut("DP-2").unwrap().bus = Some(9);
+        engine.pairings.get_mut("DP-3").unwrap().bus = Some(8);
+        engine.sync_screens();
+        assert_eq!((engine.states["DP-2"].level, engine.states["DP-3"].level), (Some(90), Some(50)));
     }
 }

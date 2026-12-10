@@ -56,7 +56,9 @@ async fn main() -> ExitCode {
         Some(plasma) => plasma.clone(),
         None => Arc::new(FakePlasma::new(Vec::new())),
     };
-    let (engine, state_rx) = engine::start(screens, LibDdcutil::get(), settings::config_dir());
+    // The engine detects and saves nothing until the bus name is ours, so
+    // a second Kuantum never touches the displays or the settings.
+    let (engine, state_rx, starter) = engine::prepare(screens, LibDdcutil::get(), settings::config_dir());
     let conn = tokio::select! {
         served = serve(engine, state_rx.clone()) => match served {
             Ok(conn) => conn,
@@ -68,6 +70,7 @@ async fn main() -> ExitCode {
         _ = term.recv() => return stopping(),
         _ = int.recv() => return stopping(),
     };
+    starter.start();
     tokio::spawn(dbus::emit_state_changes(conn.clone(), state_rx));
 
     tokio::select! {

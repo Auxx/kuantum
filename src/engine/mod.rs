@@ -7,4 +7,4 @@ pub mod doc;
 pub use doc::Kind;
 mod run;
 
-pub use run::{EngineError, EngineHandle, start};
+pub use run::{EngineError, EngineHandle, Starter, prepare, start};
