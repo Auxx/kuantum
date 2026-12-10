@@ -116,7 +116,10 @@ ColumnLayout {
         sendOnRelease: true
         from: view.hdrOn ? view.hdr.peakRange[0] : 0
         to: view.hdrOn ? view.hdr.peakRange[1] : 100
-        stepSize: view.hdrOn ? view.hdr.step : 1
+        // A wheel notch or arrow key moves 1 nit, so Plasma's own values
+        // (203) can be set again; a drag snaps to the document's step.
+        stepSize: 1
+        dragStep: view.hdrOn ? view.hdr.step : 0
         value: view.hdrOn ? view.hdr.peak : null
         onMoved: nits => view.client.call("SetHdrPeak", [view.output, nits])
     }
@@ -138,7 +141,10 @@ ColumnLayout {
         sendOnRelease: true
         from: view.hdrOn ? view.hdr.normalRange[0] : 0
         to: view.hdrOn ? view.hdr.normalRange[1] : 100
-        stepSize: view.hdrOn ? view.hdr.step : 1
+        // A wheel notch or arrow key moves 1 nit, so Plasma's own values
+        // (203) can be set again; a drag snaps to the document's step.
+        stepSize: 1
+        dragStep: view.hdrOn ? view.hdr.step : 0
         value: view.hdrOn ? view.hdr.normal : null
         onMoved: nits => view.client.call("SetHdrNormal", [view.output, nits])
     }
