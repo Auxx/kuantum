@@ -250,17 +250,27 @@ pub fn check_change(screens: &[PlasmaScreen], output: &str, change: OutputChange
             PEAK_NITS.end()
         ))),
         OutputChange::SdrBrightness(nits) => {
-            let max = screen.peak_override_nits.or(screen.peak_nits).unwrap_or(*PEAK_NITS.end()).min(*PEAK_NITS.end());
-            if (NORMAL_NITS_MIN..=max).contains(&nits) {
+            let range = normal_nits_range(screen);
+            if range.contains(&nits) {
                 Ok(change)
             } else {
                 Err(PlasmaError::Refused(format!(
-                    "HDR normal brightness {nits} nits is outside {NORMAL_NITS_MIN}–{max}"
+                    "HDR normal brightness {nits} nits is outside {}–{}",
+                    range.start(),
+                    range.end()
                 )))
             }
         }
         _ => Ok(change),
     }
+}
+
+/// The HDR normal brightness a screen accepts, nits: from 50 to its HDR
+/// peak brightness (the override, else what it reports), never above 2000
+/// (AC-MON-007.2).
+pub fn normal_nits_range(screen: &PlasmaScreen) -> std::ops::RangeInclusive<u32> {
+    let peak = screen.peak_override_nits.or(screen.peak_nits).unwrap_or(*PEAK_NITS.end());
+    NORMAL_NITS_MIN..=peak.min(*PEAK_NITS.end())
 }
 
 /// Why Plasma can't be reached or refused a change.

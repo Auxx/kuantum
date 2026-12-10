@@ -74,6 +74,26 @@ impl KuantumInterface {
         self.engine.refresh().await;
     }
 
+    /// Sets software brightness (or the backlight) to a percent 0–100.
+    async fn set_software_brightness(&self, output: &str, percent: i32) -> zbus::fdo::Result<()> {
+        self.engine.set_software(output, percent).await.map_err(refused)
+    }
+
+    /// Sets HDR peak brightness, nits.
+    async fn set_hdr_peak(&self, output: &str, nits: i32) -> zbus::fdo::Result<()> {
+        self.engine.set_hdr_peak(output, nits).await.map_err(refused)
+    }
+
+    /// Sets HDR normal brightness, nits.
+    async fn set_hdr_normal(&self, output: &str, nits: i32) -> zbus::fdo::Result<()> {
+        self.engine.set_hdr_normal(output, nits).await.map_err(refused)
+    }
+
+    /// Turns HDR on or off.
+    async fn set_hdr(&self, output: &str, on: bool) -> zbus::fdo::Result<()> {
+        self.engine.set_hdr(output, on).await.map_err(refused)
+    }
+
     /// Sent with the new state document each time it changes.
     #[zbus(signal)]
     async fn state_changed(emitter: &SignalEmitter<'_>, state: &str) -> zbus::Result<()>;
@@ -135,6 +155,10 @@ mod tests {
         fn begin_all_drag(&self) -> zbus::Result<()>;
         fn set_all_level(&self, level: i32) -> zbus::Result<()>;
         fn refresh(&self) -> zbus::Result<()>;
+        fn set_software_brightness(&self, output: &str, percent: i32) -> zbus::Result<()>;
+        fn set_hdr_peak(&self, output: &str, nits: i32) -> zbus::Result<()>;
+        fn set_hdr_normal(&self, output: &str, nits: i32) -> zbus::Result<()>;
+        fn set_hdr(&self, output: &str, on: bool) -> zbus::Result<()>;
         #[zbus(signal)]
         fn state_changed(&self, state: String) -> zbus::Result<()>;
     }
@@ -292,5 +316,26 @@ mod tests {
             }
         }
         assert_eq!(proxy.get_state().await.unwrap(), before);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_008_4_set_hdr_over_dbus() {
+        let (_ddc, _server, proxy, _state, _dir) = owners_machine().await;
+        let screen = |doc: &str| serde_json::from_str::<serde_json::Value>(doc).unwrap()["screens"][0].clone();
+        proxy.set_hdr_peak("DP-2", 600).await.unwrap();
+        proxy.set_hdr_normal("DP-2", 250).await.unwrap();
+        proxy.set_software_brightness("DP-2", 70).await.unwrap();
+        let doc = screen(&proxy.get_state().await.unwrap());
+        assert_eq!((doc["hdr"]["peak"].clone(), doc["hdr"]["normal"].clone()), (600.into(), 250.into()));
+        assert_eq!(doc["software"]["percent"], 70);
+        proxy.set_hdr("DP-2", false).await.unwrap();
+        assert_eq!(screen(&proxy.get_state().await.unwrap())["hdr"]["on"], false);
+        match proxy.set_hdr_peak("DP-2", 600).await {
+            Err(zbus::Error::MethodError(name, text, _)) => {
+                assert_eq!(name.as_str(), "org.freedesktop.DBus.Error.InvalidArgs");
+                assert_eq!(text.as_deref(), Some("HDR is off on DP-2"));
+            }
+            other => panic!("expected InvalidArgs, got {other:?}"),
+        }
     }
 }
