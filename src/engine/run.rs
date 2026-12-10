@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use super::doc::{self, Kind, ScreenView, View};
 use crate::ddc::worker::{Worker, WorkerEvent};
-use crate::ddc::{DdcBackend, DdcDisplay};
+use crate::ddc::{DdcBackend, DdcDisplay, DdcError, DdcHandle};
 use crate::levels::{self, Range};
 use crate::pairing::{self, DisplayId, Pairing, ScreenId};
 use crate::plasma::{OutputChange, Plasma, PlasmaError, PlasmaScreen};
@@ -29,6 +29,8 @@ pub enum EngineError {
     BadLevel,
     /// The screen's main slider has nothing to drive (AC-MON-007.3).
     NoBrightness(String),
+    /// Detection hasn't decided the screen's kind yet (AC-MON-002.4).
+    Detecting(String),
     /// The engine has stopped: the service is shutting down.
     Stopped,
 }
@@ -39,6 +41,7 @@ impl fmt::Display for EngineError {
             EngineError::NoScreen(output) => write!(f, "No screen {output}"),
             EngineError::BadLevel => f.write_str("Level must be 0 to 100"),
             EngineError::NoBrightness(output) => write!(f, "No brightness control on {output}"),
+            EngineError::Detecting(output) => write!(f, "Still looking for DDC/CI on {output}"),
             EngineError::Stopped => f.write_str("Kuantum is stopping"),
         }
     }
@@ -117,11 +120,13 @@ pub fn prepare(
     let (commands_tx, commands) = mpsc::unbounded_channel();
     let (events_tx, events) = mpsc::unbounded_channel();
     let (applied_tx, applied) = mpsc::unbounded_channel();
+    let (detected_tx, detected) = mpsc::unbounded_channel();
     let settings = settings::load(&config_dir);
     let screens_rx = plasma.screens();
     let screens = screens_rx.borrow().clone();
     let mut engine = Engine {
         plasma,
+        ddc,
         config_dir,
         settings,
         screens,
@@ -133,35 +138,39 @@ pub fn prepare(
         states: BTreeMap::new(),
         drag: None,
         detecting: true,
+        generation: 0,
+        job_running: false,
         events_tx,
         applied_tx,
+        detected_tx,
         state_tx: watch::Sender::new(String::new()),
     };
     // A laptop panel's level is known before detection ends.
     engine.sync_screens();
     engine.publish();
     let state = engine.state_tx.subscribe();
-    let starter = Starter { engine, ddc, screens_rx, commands, events, applied };
+    let starter = Starter { engine, screens_rx, commands, events, applied, detected };
     (EngineHandle { commands: commands_tx }, state, starter)
 }
 
 /// Starts a prepared engine.
 pub struct Starter {
     engine: Engine,
-    ddc: Arc<dyn DdcBackend>,
     screens_rx: watch::Receiver<Vec<PlasmaScreen>>,
     commands: mpsc::UnboundedReceiver<Command>,
     events: mpsc::UnboundedReceiver<WorkerEvent>,
     applied: mpsc::UnboundedReceiver<Applied>,
+    detected: mpsc::UnboundedReceiver<Detection>,
 }
 
 impl Starter {
-    /// Runs the engine on the current tokio runtime: it detects the DDC/CI
-    /// displays, pairs them with Plasma's screens and then serves requests
-    /// until every handle is dropped.
+    /// Runs the engine on the current tokio runtime: it serves requests
+    /// until every handle is dropped, and detects the DDC/CI displays in
+    /// the background once Plasma has screens and whenever a screen is
+    /// added or removed (REQ-MON-002).
     pub fn start(self) {
-        let Starter { engine, ddc, screens_rx, commands, events, applied } = self;
-        tokio::spawn(engine.run(ddc, screens_rx, commands, events, applied));
+        let Starter { engine, screens_rx, commands, events, applied, detected } = self;
+        tokio::spawn(engine.run(screens_rx, commands, events, applied, detected));
     }
 }
 
@@ -189,6 +198,19 @@ struct Drag {
     start_all: u8,
 }
 
+/// A usable display's handle, or why it couldn't be opened, by bus.
+type Opened = (u32, Result<Box<dyn DdcHandle>, DdcError>);
+
+/// What one detection found: the displays, and a handle for each usable
+/// one, or why it couldn't be opened.
+struct Detection {
+    /// The detection's number: one older than the engine's latest is
+    /// dropped.
+    generation: u64,
+    displays: Vec<DdcDisplay>,
+    handles: Vec<Opened>,
+}
+
 /// Plasma's answer to a brightness change.
 struct Applied {
     output: String,
@@ -197,6 +219,7 @@ struct Applied {
 
 struct Engine {
     plasma: Arc<dyn Plasma>,
+    ddc: Arc<dyn DdcBackend>,
     config_dir: PathBuf,
     settings: Settings,
     /// Plasma's screens, as last reported.
@@ -215,22 +238,37 @@ struct Engine {
     /// By output name.
     states: BTreeMap<String, ScreenState>,
     drag: Option<Drag>,
+    /// A detection is wanted or running: every screen but a laptop panel
+    /// is `detecting` (AC-MON-002.4).
     detecting: bool,
+    /// The latest detection asked for.
+    generation: u64,
+    /// A detection job runs; only one runs at a time, as libddcutil's
+    /// redetect closes every display open.
+    job_running: bool,
     events_tx: mpsc::UnboundedSender<WorkerEvent>,
     applied_tx: mpsc::UnboundedSender<Applied>,
+    detected_tx: mpsc::UnboundedSender<Detection>,
     state_tx: watch::Sender<String>,
 }
 
 impl Engine {
     async fn run(
         mut self,
-        ddc: Arc<dyn DdcBackend>,
         mut screens_rx: watch::Receiver<Vec<PlasmaScreen>>,
         mut commands: mpsc::UnboundedReceiver<Command>,
         mut events: mpsc::UnboundedReceiver<WorkerEvent>,
         mut applied: mpsc::UnboundedReceiver<Applied>,
+        mut detected: mpsc::UnboundedReceiver<Detection>,
     ) {
-        self.detect(ddc).await;
+        // Screens reported between `prepare` and now count as at start.
+        let latest = screens_rx.borrow_and_update().clone();
+        if latest != self.screens {
+            self.screens = latest;
+            self.sync_screens();
+        }
+        self.start_detection();
+        self.publish();
         let mut plasma_open = true;
         loop {
             tokio::select! {
@@ -240,6 +278,7 @@ impl Engine {
                 },
                 Some(event) = events.recv() => self.on_worker_event(event),
                 Some(applied) = applied.recv() => self.on_applied(applied),
+                Some(detection) = detected.recv() => self.on_detected(detection),
                 changed = screens_rx.changed(), if plasma_open => match changed {
                     Ok(()) => {
                         let screens = screens_rx.borrow_and_update().clone();
@@ -255,22 +294,75 @@ impl Engine {
         tokio::task::spawn_blocking(move || drop(workers));
     }
 
-    /// Detects the displays, opens a worker for each usable one, pairs
-    /// them with the screens and saves the pairings.
-    async fn detect(&mut self, ddc: Arc<dyn DdcBackend>) {
-        let found = tokio::task::spawn_blocking(move || {
-            let displays = ddc.detect();
-            let handles: Vec<_> = displays.iter().filter(|d| d.usable).map(|d| (d.bus, ddc.open(d.bus))).collect();
-            (displays, handles)
-        })
-        .await;
-        let (displays, handles) = found.unwrap_or_else(|err| {
-            tracing::error!("DDC/CI detection failed: {err}");
-            (Vec::new(), Vec::new())
+    /// Asks for a detection (AC-MON-002.2): every screen but a laptop
+    /// panel is `detecting` until it ends, the workers are stopped and the
+    /// drag ends. A detection already running finishes first, and its
+    /// result is dropped.
+    fn start_detection(&mut self) {
+        let outputs: Vec<&str> = self.screens.iter().map(|s| s.output.as_str()).collect();
+        tracing::info!("screens: {}", outputs.join(", "));
+        self.generation += 1;
+        self.detecting = true;
+        self.drag = None;
+        self.pairings.clear();
+        self.displays.clear();
+        self.ddc_values.clear();
+        self.written_since_refresh.clear();
+        let workers: Vec<Worker> = std::mem::take(&mut self.workers).into_values().collect();
+        self.sync_screens();
+        if self.job_running {
+            // Workers are only started by a detection's result, so none
+            // run while a job does.
+            debug_assert!(workers.is_empty());
+            return;
+        }
+        self.spawn_job(workers, Vec::new());
+    }
+
+    /// Runs detection number `self.generation` off the runtime. `workers`
+    /// and `stale` hold displays open, and libddcutil's redetect closes
+    /// every open display under them: they are stopped first, the workers
+    /// once they have sent their waiting value, so a level set just before
+    /// a hotplug isn't lost.
+    fn spawn_job(&mut self, workers: Vec<Worker>, stale: Vec<Box<dyn DdcHandle>>) {
+        self.job_running = true;
+        let generation = self.generation;
+        let (ddc, detected) = (self.ddc.clone(), self.detected_tx.clone());
+        tokio::spawn(async move {
+            let found = tokio::task::spawn_blocking(move || {
+                Worker::finish_all(workers);
+                drop(stale);
+                let displays = ddc.detect();
+                let handles: Vec<_> = displays.iter().filter(|d| d.usable).map(|d| (d.bus, ddc.open(d.bus))).collect();
+                (displays, handles)
+            })
+            .await;
+            let (displays, handles) = found.unwrap_or_else(|err| {
+                tracing::error!("DDC/CI detection failed: {err}");
+                (Vec::new(), Vec::new())
+            });
+            // The engine is gone only while the service shuts down.
+            let _ = detected.send(Detection { generation, displays, handles });
         });
-        for display in &displays {
-            if display.usable {
-                self.ddc_values.insert(display.bus, (display.brightness, display.max_brightness));
+    }
+
+    /// Takes a detection's result: opens a worker for each usable display,
+    /// pairs the displays with the screens and saves the pairings. A result
+    /// a newer detection has overtaken is dropped, and that detection
+    /// starts.
+    fn on_detected(&mut self, detection: Detection) {
+        self.job_running = false;
+        let Detection { generation, displays, handles } = detection;
+        if generation != self.generation {
+            tracing::debug!("detection {generation} overtaken by {}", self.generation);
+            let stale = handles.into_iter().filter_map(|(_, handle)| handle.ok()).collect();
+            self.spawn_job(Vec::new(), stale);
+            return;
+        }
+        for found in &displays {
+            tracing::info!("{}", display_line(found));
+            if found.usable {
+                self.ddc_values.insert(found.bus, (found.brightness, found.max_brightness));
             }
         }
         for (bus, handle) in handles {
@@ -283,9 +375,14 @@ impl Engine {
         }
         self.displays = displays;
         self.detecting = false;
+        self.drag = None;
         self.pair(true);
         self.sync_screens();
-        self.publish();
+    }
+
+    /// Whether `output` waits for detection to know its kind.
+    fn is_detecting(&self, output: &str) -> bool {
+        self.detecting && self.screens.iter().any(|s| s.output == output && !s.is_panel)
     }
 
     /// Pairs the screens with the displays found (REQ-MON-003); with
@@ -315,7 +412,13 @@ impl Engine {
         let pairings = pairing::pair(&screen_ids, &display_ids, &memory);
         let mut changed = false;
         for p in &pairings {
+            let usable = |bus| self.displays.iter().any(|d| d.bus == bus && d.usable);
             match p.bus {
+                Some(bus) if !usable(bus) => tracing::info!(
+                    "pairing {} ↔ i2c-{bus} ({}, unusable: software brightness)",
+                    p.output,
+                    p.rule.as_str()
+                ),
                 Some(bus) => tracing::info!("pairing {} ↔ i2c-{bus} ({})", p.output, p.rule.as_str()),
                 None => tracing::info!("pairing {}: {}", p.output, p.rule.as_str()),
             }
@@ -427,6 +530,9 @@ impl Engine {
     fn set_level(&mut self, output: &str, level: i32) -> Result<(), EngineError> {
         let state = self.states.get(output).ok_or_else(|| EngineError::NoScreen(output.to_owned()))?;
         let level = u8::try_from(level).ok().filter(|&l| l <= 100).ok_or(EngineError::BadLevel)?;
+        if self.is_detecting(output) {
+            return Err(EngineError::Detecting(output.to_owned()));
+        }
         if state.level.is_none() {
             return Err(EngineError::NoBrightness(output.to_owned()));
         }
@@ -466,9 +572,14 @@ impl Engine {
         }
     }
 
-    /// The screens whose level is known, by output name.
+    /// The screens whose level is known, by output name; a screen still
+    /// `detecting` has none.
     fn known_levels(&self) -> Vec<(String, u8)> {
-        self.states.iter().filter_map(|(output, s)| s.level.map(|l| (output.clone(), l))).collect()
+        self.states
+            .iter()
+            .filter(|(output, _)| !self.is_detecting(output))
+            .filter_map(|(output, s)| s.level.map(|l| (output.clone(), l)))
+            .collect()
     }
 
     fn begin_drag(&mut self) {
@@ -577,16 +688,15 @@ impl Engine {
     }
 
     fn on_screens(&mut self, screens: Vec<PlasmaScreen>) {
-        let outputs = |screens: &[PlasmaScreen]| screens.iter().map(|s| s.output.clone()).collect::<Vec<_>>();
+        let outputs = |screens: &[PlasmaScreen]| screens.iter().map(|s| s.output.clone()).collect::<BTreeSet<_>>();
         let added_or_removed = outputs(&screens) != outputs(&self.screens);
         self.screens = screens;
         if added_or_removed {
-            self.drag = None;
-            if !self.detecting {
-                self.pair(false);
-            }
+            // Also ends the drag and syncs the screens.
+            self.start_detection();
+        } else {
+            self.sync_screens();
         }
-        self.sync_screens();
     }
 
     /// Sends the state document, if it changed.
@@ -622,6 +732,21 @@ impl Engine {
             changed
         });
     }
+}
+
+/// A display's log line after detection (NF-2.3). The error of a display
+/// that can't be opened for lack of permission names the README's section
+/// (NF-4.3).
+fn display_line(d: &DdcDisplay) -> String {
+    let id = doc::display_id(d.bus);
+    if !d.usable {
+        return format!("display {id}: unusable ({})", d.error.as_deref().unwrap_or("no reason given"));
+    }
+    let connector = d.connector.as_deref().map_or_else(|| String::from("no connector"), |c| format!("connector {c}"));
+    format!(
+        "display {id}: {} {}, {connector}, usable, brightness {}/{}",
+        d.mfg, d.model, d.brightness, d.max_brightness
+    )
 }
 
 #[cfg(test)]
@@ -939,7 +1064,7 @@ mod tests {
         rig.engine.begin_all_drag().await;
         rig.engine.set_all_level(60).await.unwrap();
         rig.plasma.set_screens(vec![PlasmaScreen::test("DP-3")]);
-        rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 1).await;
+        rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 1 && all_detected(doc)).await;
         // A new drag, from DP-3 alone at 65.
         rig.engine.set_all_level(80).await.unwrap();
         rig.last_write(9, 80).await;
@@ -991,6 +1116,295 @@ mod tests {
         rig.last_applied("DP-3", 60).await;
     }
 
+    /// Starts an engine without waiting for detection.
+    fn rig_now(screens: Vec<PlasmaScreen>, ddc: FakeDdc) -> Rig {
+        let dir = TempDir::new().unwrap();
+        let plasma = Arc::new(FakePlasma::new(screens));
+        let (engine, state) = start(plasma.clone(), Arc::new(ddc.clone()), dir.path().to_owned());
+        Rig { plasma, ddc, engine, state, dir }
+    }
+
+    fn all_detected(doc: &Value) -> bool {
+        doc["screens"].as_array().unwrap().iter().all(|s| s["detecting"] == false)
+    }
+
+    fn screen<'a>(doc: &'a Value, output: &str) -> &'a Value {
+        doc["screens"].as_array().unwrap().iter().find(|s| s["output"] == output).unwrap()
+    }
+
+    fn with_hdmi() -> Vec<PlasmaScreen> {
+        vec![PlasmaScreen::test("DP-2"), PlasmaScreen::test("DP-3"), PlasmaScreen::test("HDMI-A-1")]
+    }
+
+    #[tokio::test]
+    async fn ac_mon_002_4_answers_while_detecting() {
+        let (screens, displays) = owners_machine();
+        let ddc = FakeDdc::new(displays);
+        ddc.set_detect_delay(Duration::from_secs(2));
+        let mut rig = rig_now(screens, ddc);
+        let answer = tokio::time::timeout(Duration::from_millis(100), rig.engine.set_level("DP-2", 10)).await;
+        assert!(answer.is_ok(), "no answer while detecting");
+        let doc = rig.doc();
+        assert!(doc["screens"].as_array().unwrap().iter().all(|s| s["detecting"] == true && s["level"].is_null()));
+        let doc = rig.doc_until(all_detected).await;
+        assert_eq!(screen(&doc, "DP-2")["kind"], "ddcci");
+        assert_eq!(screen(&doc, "DP-3")["level"], 50);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_002_4_set_level_refused_while_detecting() {
+        let (screens, displays) = owners_machine();
+        let ddc = FakeDdc::new(displays);
+        ddc.set_detect_delay(Duration::from_millis(500));
+        let rig = rig_now(screens, ddc);
+        let err = rig.engine.set_level("DP-2", 10).await.unwrap_err();
+        assert_eq!(err.to_string(), "Still looking for DDC/CI on DP-2");
+        rig.engine.set_all_level(10).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rig.plasma.applied().is_empty(), "no software brightness while detecting");
+    }
+
+    #[tokio::test]
+    async fn ac_mon_002_2_redetect_on_screen_added() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens, displays, Settings::default()).await;
+        assert_eq!(rig.ddc.detect_count(), 1);
+        rig.plasma.set_screens(with_hdmi());
+        let ddc = rig.ddc.clone();
+        eventually(|| ddc.detect_count() == 2, || format!("{} detections", ddc.detect_count())).await;
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 3 && all_detected(doc)).await;
+        assert_eq!(screen(&doc, "HDMI-A-1")["kind"], "software");
+        assert_eq!(screen(&doc, "DP-3")["kind"], "ddcci");
+    }
+
+    #[tokio::test]
+    async fn value_change_does_not_redetect() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens, displays, Settings::default()).await;
+        let dimmer =
+            |output| PlasmaScreen { brightness_percent: Some(30), hdr_on: false, ..PlasmaScreen::test(output) };
+        rig.plasma.set_screens(vec![dimmer("DP-2"), dimmer("DP-3")]);
+        rig.doc_until(|doc| doc["screens"][0]["hdr"]["on"] == false).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(rig.ddc.detect_count(), 1);
+        assert!(all_detected(&rig.doc()));
+    }
+
+    #[tokio::test]
+    async fn stale_detection_dropped() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens.clone(), displays, Settings::default()).await;
+        rig.ddc.set_detect_delay(Duration::from_millis(300));
+        // DP-3's monitor is off as HDMI-A-1 is plugged in.
+        rig.ddc.set_displays(vec![FakeDisplay::new(8)]);
+        rig.plasma.set_screens(with_hdmi());
+        let ddc = rig.ddc.clone();
+        eventually(|| ddc.detect_count() == 2, || format!("{} detections", ddc.detect_count())).await;
+        // Back on, and HDMI-A-1 unplugged, before that detection ends.
+        rig.ddc.set_displays(vec![FakeDisplay::new(8), FakeDisplay::new(9)]);
+        rig.plasma.set_screens(screens);
+        let doc = rig.doc_until(all_detected).await;
+        assert_eq!(screen(&doc, "DP-3")["kind"], "ddcci", "the older detection's result was used");
+        assert_eq!(rig.ddc.detect_count(), 3);
+    }
+
+    #[tokio::test]
+    async fn display_returns_after_redetect() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens.clone(), displays, Settings::default()).await;
+        // DP-3 stays listed but its display stops answering; a hotplug
+        // elsewhere detects again.
+        rig.ddc.set_displays(vec![FakeDisplay::new(8), FakeDisplay { usable: false, ..FakeDisplay::new(9) }]);
+        rig.plasma.set_screens(with_hdmi());
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 3 && all_detected(doc)).await;
+        assert_eq!(screen(&doc, "DP-3")["kind"], "software");
+        assert_eq!(screen(&doc, "DP-2")["kind"], "ddcci");
+        rig.ddc.set_displays(vec![FakeDisplay::new(8), FakeDisplay::new(9)]);
+        rig.plasma.set_screens(screens);
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 2 && all_detected(doc)).await;
+        assert_eq!(screen(&doc, "DP-3")["kind"], "ddcci");
+        assert_eq!(screen(&doc, "DP-3")["display"]["id"], "i2c-9");
+        rig.engine.set_level("DP-3", 20).await.unwrap();
+        rig.last_write(9, 20).await;
+    }
+
+    #[tokio::test]
+    async fn workers_stopped_before_redetect() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens, displays, Settings::default()).await;
+        rig.plasma.set_screens(with_hdmi());
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 3 && all_detected(doc)).await;
+        // FakeDdc panics on detect with a handle open: the old workers' were.
+        assert_eq!(screen(&doc, "DP-2")["kind"], "ddcci");
+        assert_eq!(screen(&doc, "DP-3")["kind"], "ddcci");
+        rig.engine.set_level("DP-2", 20).await.unwrap();
+        rig.engine.set_level("DP-3", 30).await.unwrap();
+        rig.last_write(8, 20).await;
+        rig.last_write(9, 30).await;
+    }
+
+    #[tokio::test]
+    async fn screen_added_mid_drag() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_level("DP-2", 30).await.unwrap();
+        rig.engine.set_level("DP-3", 60).await.unwrap();
+        rig.engine.begin_all_drag().await;
+        rig.engine.set_all_level(55).await.unwrap();
+        rig.last_write(8, 40).await;
+        rig.last_write(9, 70).await;
+        rig.plasma.set_screens(with_hdmi());
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 3 && all_detected(doc)).await;
+        assert_eq!(
+            (screen(&doc, "DP-2")["level"].clone(), screen(&doc, "DP-3")["level"].clone()),
+            (40.into(), 70.into())
+        );
+        // The drag ended: a new one starts from 40, 70 and 70 (All
+        // monitors 60); the old one, from 30 and 60, would send 55 and 85.
+        rig.engine.set_level("HDMI-A-1", 70).await.unwrap();
+        rig.engine.set_all_level(70).await.unwrap();
+        rig.last_write(8, 50).await;
+        rig.last_write(9, 80).await;
+        rig.last_applied("HDMI-A-1", 80).await;
+    }
+
+    #[tokio::test]
+    async fn level_set_before_hotplug_is_kept() {
+        let (screens, _) = owners_machine();
+        let slow = |bus| FakeDisplay { write_delay: Duration::from_millis(200), ..FakeDisplay::new(bus) };
+        let mut rig = rig(screens, vec![slow(8), slow(9)], Settings::default()).await;
+        rig.engine.set_level("DP-2", 20).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // 20 is being written; 30 waits.
+        rig.engine.set_level("DP-2", 30).await.unwrap();
+        rig.plasma.set_screens(with_hdmi());
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 3 && all_detected(doc)).await;
+        assert_eq!(rig.ddc.writes(8), [20, 30]);
+        assert_eq!(screen(&doc, "DP-2")["level"], 30);
+    }
+
+    #[tokio::test]
+    async fn reordered_screens_do_not_redetect() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.plasma.set_screens(vec![PlasmaScreen::test("DP-3"), PlasmaScreen::test("DP-2")]);
+        // The document sorts screens, so nothing there shows the new order.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(rig.ddc.detect_count(), 1);
+        assert!(all_detected(&rig.doc()));
+    }
+
+    #[tokio::test]
+    async fn displays_cleared_while_detecting() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens, displays, Settings::default()).await;
+        assert_eq!(rig.doc()["displays"].as_array().unwrap().len(), 2);
+        rig.ddc.set_detect_delay(Duration::from_millis(300));
+        rig.plasma.set_screens(with_hdmi());
+        let doc = rig.doc_until(|doc| doc["screens"][0]["detecting"] == true).await;
+        assert_eq!(doc["displays"], serde_json::json!([]));
+        let doc = rig.doc_until(all_detected).await;
+        assert_eq!(doc["displays"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_002_2_detects_at_start_without_screens() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig_now(vec![], FakeDdc::new(displays));
+        rig.doc_until(|doc| doc["displays"].as_array().unwrap().len() == 2).await;
+        assert_eq!(rig.ddc.detect_count(), 1);
+        // Screens appearing are screens added.
+        rig.plasma.set_screens(screens);
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 2 && all_detected(doc)).await;
+        assert_eq!(screen(&doc, "DP-2")["kind"], "ddcci");
+        assert_eq!(rig.ddc.detect_count(), 2);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_002_5_permission_error_is_software() {
+        let (screens, _) = owners_machine();
+        let denied =
+            FakeDisplay { usable: false, error: Some(String::from("Permission denied")), ..FakeDisplay::new(8) };
+        let rig = rig(screens, vec![denied, FakeDisplay::new(9)], Settings::default()).await;
+        let doc = rig.doc();
+        assert_eq!(screen(&doc, "DP-2")["kind"], "software");
+        assert_eq!(screen(&doc, "DP-3")["kind"], "ddcci");
+        rig.engine.set_level("DP-2", 40).await.unwrap();
+        rig.last_applied("DP-2", 40).await;
+    }
+
+    type LogBuffer = Arc<std::sync::Mutex<Vec<u8>>>;
+
+    thread_local! {
+        /// Where this thread's log lines go, while a test captures them.
+        static CAPTURE: std::cell::RefCell<Option<LogBuffer>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Writes a log line to the thread's capture buffer, if any.
+    struct ThreadWriter;
+
+    impl std::io::Write for ThreadWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            CAPTURE.with_borrow(|capture| {
+                if let Some(capture) = capture {
+                    capture.lock().unwrap().extend_from_slice(buf);
+                }
+            });
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Captures the log lines written on this thread from now on. One
+    /// subscriber for the whole test run: `tracing` caches which log lines
+    /// are wanted, process-wide, and a subscriber per test races with tests
+    /// running alongside.
+    fn capture_log() -> LogBuffer {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(|| ThreadWriter)
+                .with_ansi(false)
+                .without_time()
+                .with_target(false)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber in tests");
+        });
+        let buffer = LogBuffer::default();
+        CAPTURE.with_borrow_mut(|capture| *capture = Some(buffer.clone()));
+        buffer
+    }
+
+    /// The engine runs on the test's thread (a current-thread runtime), so
+    /// its log lines are captured.
+    #[tokio::test]
+    async fn ac_mon_003_7_pairing_logged() {
+        let log = capture_log();
+        let panel = PlasmaScreen { is_panel: true, ..software("eDP-1", 40) };
+        let screens = vec![PlasmaScreen::test("DP-2"), PlasmaScreen::test("DP-3"), panel];
+        let displays = vec![
+            FakeDisplay { brightness: 40, ..FakeDisplay::new(8) },
+            FakeDisplay { usable: false, error: Some(String::from("no reply")), ..FakeDisplay::new(9) },
+            FakeDisplay { connector: Some(String::from("HDMI-A-1")), ..FakeDisplay::new(10) },
+        ];
+        let _rig = rig(screens, displays, Settings::default()).await;
+        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        for line in [
+            "screens: DP-2, DP-3, eDP-1",
+            "display i2c-8: HKC S2741LM, no connector, usable, brightness 40/100",
+            "display i2c-9: unusable (no reply)",
+            "display i2c-10: HKC S2741LM, connector HDMI-A-1, usable, brightness 50/100",
+            "pairing DP-2 ↔ i2c-8 (order)",
+            "pairing DP-3 ↔ i2c-9 (order, unusable: software brightness)",
+            "pairing eDP-1: panel",
+        ] {
+            assert!(log.contains(line), "no `{line}` in the log:\n{log}");
+        }
+    }
+
     /// An engine not yet running, for driving its methods by hand, with
     /// its settings folder.
     fn prepared(screens: Vec<PlasmaScreen>, displays: Vec<FakeDisplay>) -> (Starter, TempDir) {
@@ -998,6 +1412,12 @@ mod tests {
         let plasma = Arc::new(FakePlasma::new(screens));
         let (_, _, starter) = prepare(plasma, Arc::new(FakeDdc::new(displays)), dir.path().to_owned());
         (starter, dir)
+    }
+
+    /// Runs one detection on an engine driven by hand.
+    async fn detect(engine: &mut Engine, detected: &mut mpsc::UnboundedReceiver<Detection>) {
+        engine.start_detection();
+        engine.on_detected(detected.recv().await.unwrap());
     }
 
     #[tokio::test]
@@ -1018,8 +1438,8 @@ mod tests {
     #[tokio::test]
     async fn read_overtaken_by_write_keeps_level() {
         let (screens, displays) = owners_machine();
-        let (Starter { mut engine, ddc, .. }, _dir) = prepared(screens, displays);
-        engine.detect(ddc).await;
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(screens, displays);
+        detect(&mut engine, &mut detected).await;
         engine.refresh();
         engine.set_level("DP-2", 70).unwrap();
         // The read started before the write and reports the old value.
@@ -1033,8 +1453,8 @@ mod tests {
 
     #[tokio::test]
     async fn applied_before_screens_update_keeps_level() {
-        let (Starter { mut engine, ddc, .. }, _dir) = prepared(vec![software("DP-2", 40)], vec![]);
-        engine.detect(ddc).await;
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(vec![software("DP-2", 40)], vec![]);
+        detect(&mut engine, &mut detected).await;
         engine.set_level("DP-2", 70).unwrap();
         // Plasma answers before the engine has seen its new screens.
         engine.on_applied(Applied { output: String::from("DP-2"), result: Ok(()) });
@@ -1045,8 +1465,8 @@ mod tests {
     async fn other_display_resets_level() {
         let (screens, _) = owners_machine();
         let displays = vec![FakeDisplay::new(8), FakeDisplay { brightness: 90, ..FakeDisplay::new(9) }];
-        let (Starter { mut engine, ddc, .. }, _dir) = prepared(screens, displays);
-        engine.detect(ddc).await;
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(screens, displays);
+        detect(&mut engine, &mut detected).await;
         assert_eq!((engine.states["DP-2"].level, engine.states["DP-3"].level), (Some(50), Some(90)));
         engine.pairings.get_mut("DP-2").unwrap().bus = Some(9);
         engine.pairings.get_mut("DP-3").unwrap().bus = Some(8);
