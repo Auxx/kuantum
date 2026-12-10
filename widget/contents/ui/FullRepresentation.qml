@@ -1,12 +1,13 @@
 /*
  * The popup: a busy indicator until the service first answers, a message
- * while it can't show sliders (REQ-POP-007), otherwise `content`, which
- * later plans fill.
+ * while it can't show sliders (REQ-POP-007), otherwise the toolbar and,
+ * in Simple mode, the All monitors slider.
  */
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.components as PlasmaComponents
 import org.kde.plasma.extras as PlasmaExtras
+import org.kde.plasma.plasmoid
 import org.kde.kirigami as Kirigami
 
 PlasmaExtras.Representation {
@@ -43,7 +44,8 @@ PlasmaExtras.Representation {
         explanation: i18n("Widget %1, service %2. Log out and back in, or reinstall Kuantum.", popup.widgetVersion, popup.client.serviceVersion !== "" ? popup.client.serviceVersion : i18n("unknown"))
     }
 
-    // Filled by the toolbar and the sliders (plans 19 to 22).
+    readonly property bool hasScreens: client.state !== null && (client.state.screens || []).length > 0
+
     ColumnLayout {
         id: content
 
@@ -51,11 +53,28 @@ PlasmaExtras.Representation {
         anchors.margins: Kirigami.Units.largeSpacing
         visible: popup.client.status === "ready"
 
+        Toolbar {
+            Layout.fillWidth: true
+            advanced: Plasmoid.configuration.advanced
+            onAdvancedToggled: on => Plasmoid.configuration.advanced = on
+            onSettingsClicked: Plasmoid.internalAction("configure").trigger()
+        }
+
         PlasmaExtras.PlaceholderMessage {
             Layout.fillWidth: true
             Layout.alignment: Qt.AlignCenter
-            visible: popup.client.state !== null && (popup.client.state.screens || []).length === 0
+            visible: popup.client.state !== null && !popup.hasScreens
             text: i18n("No screens found")
+        }
+
+        AllMonitorsRow {
+            Layout.fillWidth: true
+            visible: popup.hasScreens && !Plasmoid.configuration.advanced
+            client: popup.client
+        }
+
+        Item {
+            Layout.fillHeight: true
         }
     }
 }
