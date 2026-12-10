@@ -46,6 +46,9 @@ QtObject {
     // signal is older than it and is dropped.
     property int stateGeneration: 0
     property bool connectPending: false
+    // Raised by every connect(); replies to an older one are dropped, so a late
+    // answer from before a restart can't undo a newer one.
+    property int attempt: 0
 
     // Calls the service unless a call is already on its way: when the widget
     // loads, when the name appears again and when the popup opens.
@@ -87,6 +90,7 @@ QtObject {
     // Reads the versions, then the state document. Either call starts the
     // service through D-Bus activation if it isn't running (D-1.2).
     function connect() {
+        const current = ++attempt;
         connectPending = true;
         if (status === "notRunning") {
             status = "connecting";
@@ -99,6 +103,9 @@ QtObject {
             "arguments": [iface],
             "signature": "(s)"
         }, reply => {
+            if (current !== client.attempt) {
+                return;
+            }
             const properties = reply.value || {};
             client.serviceVersion = properties.Version !== undefined ? String(properties.Version) : "";
             if (properties.InterfaceVersion === undefined || Number(properties.InterfaceVersion) !== client.interfaceVersion) {
@@ -107,11 +114,11 @@ QtObject {
                 client.status = "mismatch";
                 return;
             }
-            client.fetchState();
-        }, reply => client.failed("reading the service's versions", reply));
+            client.fetchState(current);
+        }, reply => client.failed(current, "reading the service's versions", reply.error.name + ": " + reply.error.message));
     }
 
-    function fetchState() {
+    function fetchState(current) {
         const generation = stateGeneration;
         DBus.SessionBus.asyncCall({
             "service": service,
@@ -119,18 +126,28 @@ QtObject {
             "iface": iface,
             "member": "GetState"
         }, reply => {
-            client.connectPending = false;
+            if (current !== client.attempt) {
+                return;
+            }
             if (generation === client.stateGeneration) {
                 client.setState(reply.value);
             }
-            if (client.state !== null) {
-                client.status = "ready";
+            if (client.state === null) {
+                // Only an invalid first document (a bug) gets here; the popup
+                // says so rather than spinning, and tries again when it opens.
+                client.failed(current, "GetState", "no valid state document");
+                return;
             }
-        }, reply => client.failed("GetState", reply));
+            client.connectPending = false;
+            client.status = "ready";
+        }, reply => client.failed(current, "GetState", reply.error.name + ": " + reply.error.message));
     }
 
-    function failed(what, reply) {
-        console.warn("Kuantum:", what, "failed:", reply.error.name + ": " + reply.error.message);
+    function failed(current, what, why) {
+        if (current !== attempt) {
+            return;
+        }
+        console.warn("Kuantum:", what, "failed:", why);
         connectPending = false;
         status = "notRunning";
     }
@@ -146,22 +163,22 @@ QtObject {
     }
 
     // The service's name went away: call it again, which restarts it, at most
-    // 3 times a minute; past that, say it isn't running (AC-POP-007.1).
+    // 3 times a minute; past that, say it isn't running (AC-POP-007.1). This
+    // runs even when a call already failed: a crash can answer the pending
+    // call before the name goes.
     function serviceGone() {
-        if (status === "notRunning") {
-            return;
-        }
         const now = Date.now();
         restartTimes = restartTimes.filter(time => now - time < 60000);
         if (restartTimes.length >= restartsPerMinute) {
             console.warn("Kuantum: the service stopped", restartsPerMinute, "times in a minute; not restarting it");
+            ++attempt;
+            connectPending = false;
             status = "notRunning";
             return;
         }
         restartTimes = restartTimes.concat([now]);
         // A ready popup stays ready, with the last state, while the restart is
         // on its way; only a failed call changes the status.
-        connectPending = false;
         connect();
     }
 
@@ -192,5 +209,5 @@ QtObject {
         }
     }
 
-    Component.onCompleted: connect()
+    Component.onCompleted: reconnect()
 }
