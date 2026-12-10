@@ -227,8 +227,9 @@ units), as in the [mockup](#popup-mockup).
   in this order, and turns the button into **Collapse**:
   - **DDC/CI brightness** (DDC/CI screens), in levels;
   - **Backlight** (laptop panels) or **Software brightness** (other
-    screens), in percent. While HDR is off and Plasma's DDC/CI switch is on
-    for that screen, Plasma applies software brightness over DDC/CI; the
+    screens): on those screens the main slider, in levels; on a DDC/CI
+    screen, Software brightness in percent (REQ-POP-004). While HDR is
+    off and Plasma's DDC/CI switch is on for that screen, Plasma applies software brightness over DDC/CI; the
     slider then shows the note "Plasma applies this over DDC/CI".
     _(My call.)_
   - **HDR peak brightness** and **HDR normal brightness**, in nits, when
@@ -252,7 +253,7 @@ units), as in the [mockup](#popup-mockup).
 - **When the service can't be reached** (not running, crashed): the popup
   shows "Kuantum's service isn't running" instead of the sliders, and comes
   back by itself when the service does. **When the widget and the service
-  report different versions:** the popup shows both versions and says to
+  report different interface versions (D-1.3):** the popup shows both versions and says to
   log out and back in, or reinstall. **When there are no screens:** "No
   screens found". _(My call.)_
 
@@ -489,7 +490,7 @@ owner reviews it before that area is built. _(My call.)_
 | --------------------------- | ----------- | ----- |
 | 0. Technical checks         | Done        | Plasma output, libddcutil and Plasma's desktop services checked; the owner reads the three reports before step 1 |
 | 1. Screens and DDC/CI       | In progress | Requirements written; service skeleton; levels; settings store; Plasma screens; Plasma requests; DDC/CI displays; DDC/CI workers; pairing; engine; detection and hotplug. Owner checked the service; REQ-MON-007 requests come with plan 21 |
-| 2. Popup                    | Not started |       |
+| 2. Popup                    | In progress | Requirements written |
 | 3. Keys and scrolling       | Not started |       |
 | 4. Settings                 | Not started |       |
 | 5. Packages                 | Not started |       |

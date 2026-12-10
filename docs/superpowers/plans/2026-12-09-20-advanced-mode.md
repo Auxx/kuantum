@@ -27,7 +27,10 @@ REQ-POP-007 (.4, .5).
 - The main slider sends `SetLevel(output, level)` on each move.
 - `detecting` → slider disabled, **Looking for DDC/CI…** under the name;
   `warning` → a `dialog-warning` icon with the warning text next to the
-  name (REQ-POP-007.4, .5).
+  name (REQ-POP-007.4, .5). In Simple mode, the same note and one warning
+  line per screen (**<name>: Not responding over DDC/CI**) show under the
+  All monitors slider (REQ-POP-007.4, .5). A `detecting` screen has no tag
+  (AC-POP-003.3).
 - An output name in `expanded` that isn't connected stays in the list (so it
   is expanded again when it comes back).
 - Slider `Accessible.name`: "<screen name>, brightness" (NF-6.1).

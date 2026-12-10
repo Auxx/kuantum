@@ -22,7 +22,9 @@ popup shows what it has at once; the read updates it). No service change.
 - The shared constraints of [the index](2026-12-09-00-mvp-roadmap.md) apply.
 - Tooltip: main text **Kuantum**; sub text one line per screen
   `<name>: <level>` (`—` for an unknown level), in document order; when the
-  status isn't `ready`, the status message instead.
+  popup shows a message instead (status not `ready`, or **No screens
+  found**), that message's first line; while connecting, the title only
+  (AC-POP-006.2). `Refresh` on open is AC-POP-005.7.
 - `Refresh` is called at most once per opening.
 
 ## Review Focus
