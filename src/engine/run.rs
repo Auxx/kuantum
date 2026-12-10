@@ -188,6 +188,8 @@ pub fn prepare(
         written_since_refresh: BTreeSet::new(),
         states: BTreeMap::new(),
         drag: None,
+        queued: BTreeMap::new(),
+        next_request: 0,
         detecting: true,
         generation: 0,
         job_running: false,
@@ -273,7 +275,9 @@ struct Applied {
 
 /// A `Change` request Plasma hasn't answered yet.
 struct Pending {
-    /// HDR goes off on a `ddcci` screen with Plasma's DDC/CI switch on:
+    /// The request's number, for `Engine::queued`.
+    id: u64,
+    /// HDR goes from on to off on a `ddcci` screen with Plasma's DDC/CI switch on:
     /// KWin then writes its own brightness to the monitor, so the engine
     /// sends the screen's DDC/CI value again (technical checks § 1).
     resend_ddc: bool,
@@ -301,6 +305,12 @@ struct Engine {
     /// By output name.
     states: BTreeMap<String, ScreenState>,
     drag: Option<Drag>,
+    /// The changes of `Change` requests sent to Plasma and not yet
+    /// answered, by output name, with their request's number: a request is
+    /// checked against the screen as it will be once they apply.
+    queued: BTreeMap<String, Vec<(u64, OutputChange)>>,
+    /// The number of the next `Change` request.
+    next_request: u64,
     /// A detection is wanted or running: every screen but a laptop panel
     /// is `detecting` (AC-MON-002.4).
     detecting: bool,
@@ -591,8 +601,10 @@ impl Engine {
                 Ok(changes) => {
                     let resend_ddc = matches!(request, Request::Hdr(false))
                         && self.ddc_bus(&output).is_some()
-                        && self.screens.iter().any(|s| s.output == output && s.ddc_ci_allowed == Some(true));
-                    self.send_changes(output, changes, Pending { resend_ddc, reply });
+                        && self.projected(&output).is_some_and(|s| s.hdr_on && s.ddc_ci_allowed == Some(true));
+                    let id = self.next_request;
+                    self.next_request += 1;
+                    self.send_changes(output, changes, Pending { id, resend_ddc, reply });
                 }
                 Err(err) => {
                     let _ = reply.send(Err(err));
@@ -604,8 +616,7 @@ impl Engine {
     /// The changes that carry out `request`, in order, or why it is
     /// refused (AC-MON-007.2, .3, .4).
     fn check_request(&self, output: &str, request: Request) -> Result<Vec<OutputChange>, EngineError> {
-        let screen =
-            self.screens.iter().find(|s| s.output == output).ok_or_else(|| EngineError::NoScreen(output.to_owned()))?;
+        let screen = &self.projected(output).ok_or_else(|| EngineError::NoScreen(output.to_owned()))?;
         let nits = |value: i32| u32::try_from(value).map_err(|_| EngineError::OutOfRange);
         let hdr_on = || match (screen.hdr_supported, screen.hdr_on) {
             (false, _) => Err(EngineError::NoHdr(output.to_owned())),
@@ -647,24 +658,31 @@ impl Engine {
         }
     }
 
-    /// Sends `changes` to Plasma one after the other, stopping at the
-    /// first refusal, and answers `pending` through [`Engine::on_applied`].
-    /// The first is queued with Plasma here, so requests reach Plasma in
-    /// the order the engine handles them.
-    fn send_changes(&self, output: String, changes: Vec<OutputChange>, pending: Pending) {
-        let mut changes = changes.into_iter();
-        let first = changes.next().map(|change| self.plasma.apply(&output, change));
-        let (plasma, applied) = (self.plasma.clone(), self.applied_tx.clone());
+    /// The screen as Plasma reported it, with the changes queued for it
+    /// applied.
+    fn projected(&self, output: &str) -> Option<PlasmaScreen> {
+        let mut screen = self.screens.iter().find(|s| s.output == output)?.clone();
+        for (_, change) in self.queued.get(output).into_iter().flatten() {
+            screen.apply(*change);
+        }
+        Some(screen)
+    }
+
+    /// Queues `changes` with Plasma, all at once and in order, so no other
+    /// request's change lands between them, and answers `pending` through
+    /// [`Engine::on_applied`] with the first refusal, if any.
+    fn send_changes(&mut self, output: String, changes: Vec<OutputChange>, pending: Pending) {
+        let answers: Vec<_> = changes.iter().map(|&change| self.plasma.apply(&output, change)).collect();
+        let queued = self.queued.entry(output.clone()).or_default();
+        queued.extend(changes.into_iter().map(|change| (pending.id, change)));
+        let applied = self.applied_tx.clone();
         tokio::spawn(async move {
-            let mut result = match first {
-                Some(answer) => answer.await.unwrap_or(Err(PlasmaError::Gone)),
-                None => Ok(()),
-            };
-            for change in changes {
-                if result.is_err() {
-                    break;
+            let mut result = Ok(());
+            for answer in answers {
+                let answer = answer.await.unwrap_or(Err(PlasmaError::Gone));
+                if result.is_ok() {
+                    result = answer;
                 }
-                result = plasma.apply(&output, change).await.unwrap_or(Err(PlasmaError::Gone));
             }
             let _ = applied.send(Applied { output, result, request: Some(pending) });
         });
@@ -831,7 +849,13 @@ impl Engine {
         } else {
             self.sync_screens();
         }
-        let Some(Pending { resend_ddc, reply }) = request else { return };
+        let Some(Pending { id, resend_ddc, reply }) = request else { return };
+        if let Some(queued) = self.queued.get_mut(&output) {
+            queued.retain(|(request, _)| *request != id);
+            if queued.is_empty() {
+                self.queued.remove(&output);
+            }
+        }
         if resend_ddc && result.is_ok() {
             self.resend_ddc(&output);
         }
@@ -842,10 +866,13 @@ impl Engine {
         }));
     }
 
-    /// Sends a `ddcci` screen's DDC/CI value to its display again.
+    /// Sends a `ddcci` screen's DDC/CI value to its display again: the
+    /// value the engine last sent or read, which a write still on its way
+    /// may not have made the display's yet.
     fn resend_ddc(&mut self, output: &str) {
         let Some(bus) = self.ddc_bus(output) else { return };
-        let (Some(worker), Some(&(value, _))) = (self.workers.get(&bus), self.ddc_values.get(&bus)) else { return };
+        let value = self.states.get(output).and_then(|s| s.basis);
+        let (Some(worker), Some(value)) = (self.workers.get(&bus), value) else { return };
         tracing::info!("{}: HDR is off, sending DDC/CI brightness {value} again", self.name_on(bus));
         worker.write(value);
         self.written_since_refresh.insert(bus);
@@ -1831,5 +1858,82 @@ mod tests {
         // from a task whose turn may come after the next request's.
         let applied: Vec<_> = plasma.screens().borrow()[0].brightness_percent.into_iter().collect();
         assert_eq!(applied, [41]);
+    }
+
+    /// Hands a `Change` request to an engine driven by hand; the receiver
+    /// has its answer.
+    fn change(engine: &mut Engine, output: &str, request: Request) -> oneshot::Receiver<Result<(), EngineError>> {
+        let (reply, answer) = oneshot::channel();
+        engine.handle(Command::Change { output: output.to_owned(), request, reply });
+        answer
+    }
+
+    #[tokio::test]
+    async fn hdr_off_resends_last_sent_level() {
+        let (screens, displays) = owners_machine();
+        let dir = TempDir::new().unwrap();
+        let ddc = FakeDdc::new(displays);
+        let plasma = Arc::new(FakePlasma::new(screens));
+        let (_, _, starter) = prepare(plasma, Arc::new(ddc.clone()), dir.path().to_owned());
+        let Starter { mut engine, mut detected, .. } = starter;
+        detect(&mut engine, &mut detected).await;
+        // The worker hasn't reported the write yet: the engine's last
+        // DDC/CI value is still the one detection read.
+        engine.set_level("DP-2", 30).unwrap();
+        let (reply, _) = oneshot::channel();
+        let pending = Pending { id: 0, resend_ddc: true, reply };
+        engine.on_applied(Applied { output: String::from("DP-2"), result: Ok(()), request: Some(pending) });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(ddc.writes(8).last(), Some(&30), "writes {:?}", ddc.writes(8));
+    }
+
+    #[tokio::test]
+    async fn hdr_off_when_already_off_sends_nothing() {
+        let screens = vec![PlasmaScreen { hdr_on: false, ..PlasmaScreen::test("DP-2") }];
+        let rig = rig(screens, vec![FakeDisplay::new(8)], Settings::default()).await;
+        rig.engine.set_hdr("DP-2", false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rig.ddc.writes(8).is_empty(), "writes {:?}", rig.ddc.writes(8));
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_4_queued_peak_bounds_normal() {
+        let dp2 = PlasmaScreen {
+            sdr_brightness_nits: Some(500),
+            peak_override_nits: Some(1000),
+            ..PlasmaScreen::test("DP-2")
+        };
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(vec![dp2], vec![]);
+        detect(&mut engine, &mut detected).await;
+        let _peak = change(&mut engine, "DP-2", Request::HdrPeak(300));
+        // Plasma hasn't answered: the engine's screens still show peak 1000.
+        let mut normal = change(&mut engine, "DP-2", Request::HdrNormal(400));
+        assert_eq!(normal.try_recv(), Ok(Err(EngineError::OutOfRange)));
+        let mut ok = change(&mut engine, "DP-2", Request::HdrNormal(250));
+        assert!(ok.try_recv().is_err(), "accepted, waiting for Plasma");
+    }
+
+    #[tokio::test]
+    async fn hdr_nits_refused_after_queued_hdr_off() {
+        let (screens, _) = owners_machine();
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(screens, vec![]);
+        detect(&mut engine, &mut detected).await;
+        let _off = change(&mut engine, "DP-2", Request::Hdr(false));
+        let mut peak = change(&mut engine, "DP-2", Request::HdrPeak(600));
+        assert_eq!(peak.try_recv(), Ok(Err(EngineError::HdrOff(String::from("DP-2")))));
+        let mut normal = change(&mut engine, "DP-2", Request::HdrNormal(200));
+        assert_eq!(normal.try_recv(), Ok(Err(EngineError::HdrOff(String::from("DP-2")))));
+    }
+
+    #[tokio::test]
+    async fn queued_changes_forgotten_once_answered() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_hdr("DP-2", false).await.unwrap();
+        rig.engine.set_hdr("DP-2", true).await.unwrap();
+        rig.engine.set_hdr_peak("DP-2", 600).await.unwrap();
+        rig.plasma.refuse_next("nope");
+        assert!(rig.engine.set_hdr("DP-2", false).await.is_err());
+        rig.engine.set_hdr_normal("DP-2", 300).await.unwrap();
     }
 }
