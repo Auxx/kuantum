@@ -43,7 +43,7 @@ PlasmoidItem {
         if (serviceClient.status !== "ready" || popupMessage !== "") {
             return popupMessage;
         }
-        return screens.map(screen => i18nc("tooltip line: a screen's name and its level", "%1: %2", screen.name, screen.level === null || screen.level === undefined ? "—" : String(screen.level))).join("\n");
+        return screens.map(screen => i18nc("tooltip line: a screen's name and its level", "%1: %2", screen.name, screen.level === null || screen.level === undefined ? i18nc("tooltip: a screen's level isn't known", "—") : String(screen.level))).join("\n");
     }
     toolTipTextFormat: Text.PlainText
 
@@ -74,7 +74,9 @@ PlasmoidItem {
         if (!expanded) {
             return;
         }
-        if (serviceClient.status === "ready" && popupMessage === "") {
+        // While the service is restarting it reads brightness when it starts,
+        // so no Refresh is needed.
+        if (serviceClient.status === "ready" && popupMessage === "" && !serviceClient.connectPending) {
             serviceClient.call("Refresh", []);
         } else {
             serviceClient.reconnect();
