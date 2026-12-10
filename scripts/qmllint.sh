@@ -4,7 +4,6 @@
 # Plasma gives every widget those as context properties, which qmllint can't
 # see.
 set -euo pipefail
-export LC_ALL=C.UTF-8
 
 repo=$(cd "$(dirname "$0")/.." && pwd)
 qmllint=${QMLLINT:-$(command -v qmllint-qt6 || command -v qmllint || echo /usr/lib64/qt6/bin/qmllint)}
@@ -13,13 +12,17 @@ mapfile -t files < <(find "$repo/widget" -name '*.qml' | sort)
 report=$("$qmllint" --json - "${files[@]}" || true)
 jq -e .files <<<"$report" >/dev/null || { echo "qmllint gave no report" >&2; exit 1; }
 
+utf16=$(mktemp)
+trap 'rm -f "$utf16"' EXIT
+
 failed=0
 while IFS=$'\t' read -r file id line column offset length type message; do
     if [[ $id == unqualified ]]; then
-        # qmllint's offset counts characters, so the file is sliced as text
-        # (in a UTF-8 locale), not as bytes.
-        content=$(<"$file")
-        name=${content:offset:length}
+        # qmllint's offset and length count UTF-16 code units (Qt's QString),
+        # so the name is cut from the file in UTF-16, two bytes a unit.
+        # dd reads from a file, not a pipe, so nothing is cut short (SIGPIPE).
+        iconv -f UTF-8 -t UTF-16LE "$file" >"$utf16"
+        name=$(dd if="$utf16" bs=2 skip="$offset" count="$length" status=none | iconv -f UTF-16LE -t UTF-8)
         [[ $name =~ ^i18n[a-z]*$ ]] && continue
     fi
     echo "${file#"$repo"/}:$line:$column: $type: $message [$id]"
