@@ -1,7 +1,8 @@
 /*
- * Kuantum's toolbar: the Advanced switch and the Settings button
- * (REQ-POP-001). It shows `advanced` and reports the user's changes; the
- * popup saves them and opens the Configure Kuantum window.
+ * Kuantum's toolbar: the Advanced switch (REQ-POP-001). It shows `advanced`
+ * and reports the user's changes; the popup saves them. The Configure
+ * Kuantum window opens from the Configure button Plasma puts in the system
+ * tray's header, so the toolbar has no button of its own for it.
  */
 import QtQuick
 import QtQuick.Layouts
@@ -13,7 +14,6 @@ RowLayout {
     property bool advanced: false
 
     signal advancedToggled(bool on)
-    signal settingsClicked()
 
     PlasmaComponents.Switch {
         text: i18n("Advanced")
@@ -23,16 +23,5 @@ RowLayout {
 
     Item {
         Layout.fillWidth: true
-    }
-
-    PlasmaComponents.ToolButton {
-        icon.name: "configure"
-        text: i18n("Settings")
-        display: PlasmaComponents.AbstractButton.IconOnly
-        Accessible.name: text
-        PlasmaComponents.ToolTip.text: text
-        PlasmaComponents.ToolTip.visible: hovered
-        PlasmaComponents.ToolTip.delay: 1000
-        onClicked: toolbar.settingsClicked()
     }
 }

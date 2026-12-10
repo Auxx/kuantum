@@ -45,8 +45,8 @@ on it changes brightness (REQ-IN). _Avoid_ status icon, applet icon.
 sliders. _Avoid_ overlay, flyout, dropdown, window.
 
 **Toolbar**
-: The row at the top of the popup with the Advanced switch and the Settings
-button. It sits under the system tray's own header (title and pin), which
+: The row at the top of the popup with the Advanced switch. It sits under
+the system tray's own header (title, Configure button and pin), which
 Plasma draws for every tray widget. _Avoid_ header (for Kuantum's row).
 
 **Simple mode**
@@ -155,7 +155,7 @@ treat screens at different levels: **Keep the gap** (the default) or
 
 **Configure Kuantum window**
 : Plasma's standard configuration window for the widget, opened from the
-toolbar's Settings button, with the pages **Monitors**, **KDE
+Configure button in the system tray's header, with the pages **Monitors**, **KDE
 Integration** and **About**. _Avoid_ settings dialog, preferences.
 
 **Plasma's DDC/CI switch**
