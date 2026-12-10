@@ -5,9 +5,12 @@
  * `value` is what the service reports; `null` disables the slider and hides
  * the number. While the slider is held it ignores `value`, and shows it
  * again on release (AC-POP-005.3). `begin()` comes before the first move of
- * a drag: on every press, and before the first keyboard or wheel change
- * after the slider gets keyboard focus or the pointer enters it
- * (AC-POP-002.3). `moved(level)` comes with each change the user makes.
+ * a drag: on every press (Qt counts an arrow key as a press too), and before
+ * every wheel change, so a notch after a drag, or after the service changed
+ * the levels, starts from the levels the screens have (AC-POP-002.3,
+ * AC-POP-005.4). `moved(level)` comes with each change of the level the
+ * user makes; a wheel change that doesn't reach the next level sends
+ * nothing.
  */
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -36,11 +39,10 @@ ColumnLayout {
 
     readonly property bool known: value !== null && value !== undefined
 
-    // A keyboard or wheel change already began a drag since focus or the
-    // pointer came to the slider.
-    property bool dragBegun: false
     // The current press already sent begin().
     property bool pressBegun: false
+    // The level of the last moved(); a change to the same level isn't sent.
+    property int lastSent: -1
 
     // Shows the service's value again unless the slider is held.
     function sync() {
@@ -60,7 +62,7 @@ ColumnLayout {
     }
 
     function startDrag() {
-        dragBegun = true;
+        lastSent = -1;
         begin();
     }
 
@@ -117,26 +119,22 @@ ColumnLayout {
             }
 
             onMoved: {
+                const level = Math.round(value);
                 if (pressed) {
                     if (!root.pressBegun) {
                         root.pressBegun = true;
                         root.startDrag();
                     }
-                } else if (!root.dragBegun) {
+                } else {
+                    // The wheel: a touchpad moves in fractions of a step.
+                    if (root.known && level === root.value) {
+                        return;
+                    }
                     root.startDrag();
                 }
-                root.moved(Math.round(value));
-            }
-
-            onActiveFocusChanged: {
-                if (activeFocus) {
-                    root.dragBegun = false;
-                }
-            }
-
-            onHoveredChanged: {
-                if (hovered && !pressed) {
-                    root.dragBegun = false;
+                if (level !== root.lastSent) {
+                    root.lastSent = level;
+                    root.moved(level);
                 }
             }
         }
