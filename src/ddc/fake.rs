@@ -1,6 +1,7 @@
 //! A stand-in for libddcutil in tests: displays set by hand, with settable
 //! write delays and failures.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,6 +22,8 @@ pub struct FakeDisplay {
     pub read_delay: Duration,
     /// The next this many writes fail with `NoReply`.
     pub fail_writes: u32,
+    /// Why an unusable display isn't usable; `None` gives a stock reason.
+    pub error: Option<String>,
 }
 
 impl FakeDisplay {
@@ -37,6 +40,7 @@ impl FakeDisplay {
             write_delay: Duration::ZERO,
             read_delay: Duration::ZERO,
             fail_writes: 0,
+            error: None,
         }
     }
 }
@@ -49,12 +53,23 @@ struct State {
     /// Counts detections: as with libddcutil, a handle from an earlier one
     /// refuses calls.
     generation: u64,
+    /// How long `detect` takes, after it has seen the displays.
+    detect_delay: Duration,
 }
 
 /// libddcutil with displays set by hand. Clones share the displays.
+///
+/// Like libddcutil, whose redetect closes every open display, `detect`
+/// must not run while a handle is open: it panics then, unless
+/// [`FakeDdc::allow_detect_with_open_handles`] was called.
 #[derive(Clone, Default)]
 pub struct FakeDdc {
     state: Arc<Mutex<State>>,
+    /// Detections so far.
+    detections: Arc<AtomicUsize>,
+    /// Handles not yet dropped.
+    open_handles: Arc<AtomicUsize>,
+    allow_open_handles: Arc<AtomicBool>,
 }
 
 impl FakeDdc {
@@ -93,6 +108,22 @@ impl FakeDdc {
         self.with_display(bus, |display| display.fail_writes = n).expect("no such fake display");
     }
 
+    /// Makes every later `detect` take this long. It sees the displays at
+    /// its start, as a detection running while a monitor is plugged in.
+    pub fn set_detect_delay(&self, delay: Duration) {
+        self.state.lock().unwrap().detect_delay = delay;
+    }
+
+    /// How many times `detect` ran.
+    pub fn detect_count(&self) -> usize {
+        self.detections.load(Ordering::SeqCst)
+    }
+
+    /// Lets `detect` run while handles are open, which then refuse calls.
+    pub fn allow_detect_with_open_handles(&self) {
+        self.allow_open_handles.store(true, Ordering::SeqCst);
+    }
+
     fn with_display<T>(&self, bus: u32, f: impl FnOnce(&mut FakeDisplay) -> T) -> Option<T> {
         self.state.lock().unwrap().displays.iter_mut().find(|display| display.bus == bus).map(f)
     }
@@ -104,9 +135,16 @@ fn gone(bus: u32) -> DdcError {
 
 impl DdcBackend for FakeDdc {
     fn detect(&self) -> Vec<DdcDisplay> {
+        // Checked before the lock, so the panic doesn't poison it.
+        let open = self.open_handles.load(Ordering::SeqCst);
+        if open > 0 && !self.allow_open_handles.load(Ordering::SeqCst) {
+            panic!("detect with {open} display handles open");
+        }
         let mut state = self.state.lock().unwrap();
         state.generation += 1;
-        state
+        self.detections.fetch_add(1, Ordering::SeqCst);
+        let delay = state.detect_delay;
+        let displays: Vec<DdcDisplay> = state
             .displays
             .iter()
             .map(|display| DdcDisplay {
@@ -117,17 +155,26 @@ impl DdcBackend for FakeDdc {
                 edid_hash: display.edid_hash.clone(),
                 connector: display.connector.clone(),
                 usable: display.usable,
-                error: (!display.usable).then(|| String::from("DDCRC_INVALID_DISPLAY: fake display without DDC/CI")),
+                error: (!display.usable).then(|| {
+                    display
+                        .error
+                        .clone()
+                        .unwrap_or_else(|| String::from("DDCRC_INVALID_DISPLAY: fake display without DDC/CI"))
+                }),
                 brightness: if display.usable { display.brightness } else { 0 },
                 max_brightness: if display.usable { display.max_brightness } else { 0 },
             })
-            .collect()
+            .collect();
+        drop(state);
+        std::thread::sleep(delay);
+        displays
     }
 
     fn open(&self, bus: u32) -> Result<Box<dyn DdcHandle>, DdcError> {
         match self.with_display(bus, |display| display.usable) {
             Some(true) => {
                 let generation = self.state.lock().unwrap().generation;
+                self.open_handles.fetch_add(1, Ordering::SeqCst);
                 Ok(Box::new(FakeHandle { fake: self.clone(), bus, generation }))
             }
             Some(false) => Err(DdcError::Other(format!("/dev/i2c-{bus} has no DDC/CI"))),
@@ -150,6 +197,12 @@ impl FakeHandle {
         } else {
             Err(DdcError::NoReply(format!("/dev/i2c-{}: displays were detected again", self.bus)))
         }
+    }
+}
+
+impl Drop for FakeHandle {
+    fn drop(&mut self) {
+        self.fake.open_handles.fetch_sub(1, Ordering::SeqCst);
     }
 }
 
@@ -253,6 +306,7 @@ mod tests {
     #[test]
     fn fake_detect_makes_handles_stale() {
         let fake = two_displays();
+        fake.allow_detect_with_open_handles();
         let mut handle = fake.open(8).unwrap();
         fake.detect();
         assert!(matches!(handle.write_brightness(30), Err(DdcError::NoReply(_))));
@@ -260,6 +314,33 @@ mod tests {
         assert!(fake.writes(8).is_empty());
         fake.open(8).unwrap().write_brightness(30).unwrap();
         assert_eq!(fake.writes(8), [30]);
+    }
+
+    #[test]
+    #[should_panic(expected = "handles open")]
+    fn fake_detect_with_open_handle_panics() {
+        let fake = two_displays();
+        let _handle = fake.open(8).unwrap();
+        fake.detect();
+    }
+
+    #[test]
+    fn fake_detect_after_handles_dropped() {
+        let fake = two_displays();
+        drop(fake.open(8).unwrap());
+        fake.detect();
+        fake.detect();
+        assert_eq!(fake.detect_count(), 2);
+    }
+
+    #[test]
+    fn fake_unusable_error_is_settable() {
+        let fake = FakeDdc::new(vec![FakeDisplay {
+            usable: false,
+            error: Some(String::from("Permission denied")),
+            ..FakeDisplay::new(8)
+        }]);
+        assert_eq!(fake.detect()[0].error.as_deref(), Some("Permission denied"));
     }
 
     #[test]
