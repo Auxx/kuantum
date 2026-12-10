@@ -19,7 +19,7 @@ area.
 | File                         | Area                                | IDs       | Status          |
 | ---------------------------- | ----------------------------------- | --------- | --------------- |
 | [monitors.md](monitors.md)   | Screens, DDC/CI and difference mode | `REQ-MON` | Draft           |
-| [popup.md](popup.md)         | Popup                               | `REQ-POP` | Not written yet |
+| [popup.md](popup.md)         | Popup                               | `REQ-POP` | Draft           |
 | [input.md](input.md)         | Keys and scrolling                  | `REQ-IN`  | Not written yet |
 | [settings.md](settings.md)   | Settings                            | `REQ-SET` | Not written yet |
 | [packages.md](packages.md)   | Packages                            | `REQ-PKG` | Not written yet |

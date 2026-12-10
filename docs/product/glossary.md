@@ -63,6 +63,11 @@ replaced by every control that screen supports (DDC/CI brightness, software
 brightness or backlight, HDR peak brightness, HDR normal brightness, HDR).
 _Avoid_ expanded mode, details, drawer.
 
+**Tag**
+: The small label in a screen's row in Advanced mode that says what its
+main slider drives: **DDC/CI**, **Backlight** or **Software** (REQ-POP).
+_Avoid_ badge, chip, pill.
+
 ## Screens and brightness
 
 **Screen**
