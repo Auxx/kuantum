@@ -68,6 +68,40 @@ brightness. To see what the service finds, run:
 cargo run -- --displays
 ```
 
+## Troubleshooting
+
+The service looks for DDC/CI monitors when it starts and again each time a
+screen is connected or disconnected (a DisplayPort monitor in standby
+counts as disconnected). Until it is done, the popup shows those screens as
+still being detected. Each search writes these lines to the log (see
+[Running from source](#running-from-source)):
+
+```text
+INFO screens: DP-2, DP-3
+INFO display i2c-8: HKC S2741LM, no connector, usable, brightness 40/100
+INFO display i2c-9: HKC S2741LM, no connector, usable, brightness 40/100
+INFO pairing DP-2 ↔ i2c-8 (order)
+INFO pairing DP-3 ↔ i2c-9 (order)
+```
+
+- `screens:` lists the screens Plasma reports.
+- `display i2c-N:` is one DDC/CI display: its model, the screen it is
+  connected to when the driver says so, and its brightness. A display that
+  doesn't answer is `unusable`, with the reason; with a reason that ends in
+  "see README, Monitor permissions", see [Monitor
+  permissions](#monitor-permissions).
+- `pairing` says which display drives which screen, and the rule that
+  decided it: `user-choice`, `remembered`, `connector`, `edid` or `order`.
+  `pairing eDP-1: panel` is a laptop panel; `pairing DP-3: unpaired` is a
+  screen without a display, which gets software brightness.
+
+**A wrong pairing** looks like this: moving one screen's slider changes
+the other monitor. It happens with identical monitors whose driver doesn't
+say which connector each display is on (NVIDIA does not): the service then
+pairs them by order, `DP-2` with the lowest bus number. Settings →
+Monitors, still to come, will let you choose the right display for each
+screen and keep your choice.
+
 ## Checks
 
 The PR checks run these on every pull request and every push to `master`.

@@ -301,6 +301,8 @@ impl Engine {
     /// drag ends. A detection already running finishes first, and its
     /// result is dropped.
     fn start_detection(&mut self) {
+        let outputs: Vec<&str> = self.screens.iter().map(|s| s.output.as_str()).collect();
+        tracing::info!("screens: {}", outputs.join(", "));
         self.generation += 1;
         self.detecting = true;
         self.drag = None;
@@ -357,9 +359,10 @@ impl Engine {
             self.spawn_job(Vec::new(), stale);
             return;
         }
-        for display in &displays {
-            if display.usable {
-                self.ddc_values.insert(display.bus, (display.brightness, display.max_brightness));
+        for found in &displays {
+            tracing::info!("{}", display_line(found));
+            if found.usable {
+                self.ddc_values.insert(found.bus, (found.brightness, found.max_brightness));
             }
         }
         for (bus, handle) in handles {
@@ -726,6 +729,21 @@ impl Engine {
             changed
         });
     }
+}
+
+/// A display's log line after detection (NF-2.3). The error of a display
+/// that can't be opened for lack of permission names the README's section
+/// (NF-4.3).
+fn display_line(d: &DdcDisplay) -> String {
+    let id = doc::display_id(d.bus);
+    if !d.usable {
+        return format!("display {id}: unusable ({})", d.error.as_deref().unwrap_or("no reason given"));
+    }
+    let connector = d.connector.as_deref().map_or_else(|| String::from("no connector"), |c| format!("connector {c}"));
+    format!(
+        "display {id}: {} {}, {connector}, usable, brightness {}/{}",
+        d.mfg, d.model, d.brightness, d.max_brightness
+    )
 }
 
 #[cfg(test)]
@@ -1272,6 +1290,78 @@ mod tests {
         assert_eq!(screen(&doc, "DP-3")["kind"], "ddcci");
         rig.engine.set_level("DP-2", 40).await.unwrap();
         rig.last_applied("DP-2", 40).await;
+    }
+
+    type LogBuffer = Arc<std::sync::Mutex<Vec<u8>>>;
+
+    thread_local! {
+        /// Where this thread's log lines go, while a test captures them.
+        static CAPTURE: std::cell::RefCell<Option<LogBuffer>> = const { std::cell::RefCell::new(None) };
+    }
+
+    /// Writes a log line to the thread's capture buffer, if any.
+    struct ThreadWriter;
+
+    impl std::io::Write for ThreadWriter {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            CAPTURE.with_borrow(|capture| {
+                if let Some(capture) = capture {
+                    capture.lock().unwrap().extend_from_slice(buf);
+                }
+            });
+            Ok(buf.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// Captures the log lines written on this thread from now on. One
+    /// subscriber for the whole test run: `tracing` caches which log lines
+    /// are wanted, process-wide, and a subscriber per test races with tests
+    /// running alongside.
+    fn capture_log() -> LogBuffer {
+        static INSTALL: std::sync::Once = std::sync::Once::new();
+        INSTALL.call_once(|| {
+            let subscriber = tracing_subscriber::fmt()
+                .with_writer(|| ThreadWriter)
+                .with_ansi(false)
+                .without_time()
+                .with_target(false)
+                .finish();
+            tracing::subscriber::set_global_default(subscriber).expect("no other global subscriber in tests");
+        });
+        let buffer = LogBuffer::default();
+        CAPTURE.with_borrow_mut(|capture| *capture = Some(buffer.clone()));
+        buffer
+    }
+
+    /// The engine runs on the test's thread (a current-thread runtime), so
+    /// its log lines are captured.
+    #[tokio::test]
+    async fn ac_mon_003_7_pairing_logged() {
+        let log = capture_log();
+        let panel = PlasmaScreen { is_panel: true, ..software("eDP-1", 40) };
+        let screens = vec![PlasmaScreen::test("DP-2"), PlasmaScreen::test("DP-3"), panel];
+        let displays = vec![
+            FakeDisplay { brightness: 40, ..FakeDisplay::new(8) },
+            FakeDisplay { usable: false, error: Some(String::from("no reply")), ..FakeDisplay::new(9) },
+            FakeDisplay { connector: Some(String::from("HDMI-A-1")), ..FakeDisplay::new(10) },
+        ];
+        let _rig = rig(screens, displays, Settings::default()).await;
+        let log = String::from_utf8(log.lock().unwrap().clone()).unwrap();
+        for line in [
+            "screens: DP-2, DP-3, eDP-1",
+            "display i2c-8: HKC S2741LM, no connector, usable, brightness 40/100",
+            "display i2c-9: unusable (no reply)",
+            "display i2c-10: HKC S2741LM, connector HDMI-A-1, usable, brightness 50/100",
+            "pairing DP-2 ↔ i2c-8 (order)",
+            "pairing DP-3 ↔ i2c-9 (order)",
+            "pairing eDP-1: panel",
+        ] {
+            assert!(log.contains(line), "no `{line}` in the log:\n{log}");
+        }
     }
 
     /// An engine not yet running, for driving its methods by hand, with
