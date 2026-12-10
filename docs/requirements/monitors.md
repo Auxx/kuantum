@@ -261,8 +261,9 @@ tool's (technical checks § 3). _(My call.)_
 - **AC-MON-007.2** HDR peak brightness is accepted from 100 to 2000 nits,
   and HDR normal brightness from 50 nits up to the screen's HDR peak
   brightness (never above 2000); any whole number of nits in range is
-  accepted, and the step of 10 nits is the sliders' (Plasma's own values,
-  such as 203, are off it). A value outside its range is refused without
+  accepted. The step of 10 nits is what a drag of the sliders snaps to; a
+  wheel notch or arrow key moves 1 nit, so Plasma's own values, such as
+  203, can be set again (owner decision, 2026-12-10). A value outside its range is refused without
   reaching Plasma. The state document gives both ranges and the step.
 - **AC-MON-007.4** Setting HDR peak brightness below the current HDR normal
   brightness also lowers HDR normal brightness to the new peak, in the

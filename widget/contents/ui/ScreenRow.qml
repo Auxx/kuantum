@@ -2,10 +2,12 @@
  * Advanced mode: one screen's row (REQ-POP-003). Its first line has the
  * screen name, the tag and the Expand button; under it, while the screen
  * isn't responding, the warning (AC-POP-007.5), while it is detecting, the
- * note of AC-POP-007.4, then the main slider. The popup keeps which
- * screens are expanded, by output name (AC-POP-004.5); plan 21 fills the
- * expanded view in here.
+ * note of AC-POP-007.4, then the main slider, or, while the screen is
+ * expanded, the expanded view (REQ-POP-004). The popup keeps which screens
+ * are expanded, by output name (AC-POP-004.5).
  */
+pragma ComponentBehavior: Bound
+
 import QtQuick
 import QtQuick.Layouts
 import org.kde.plasma.components as PlasmaComponents
@@ -106,9 +108,22 @@ ColumnLayout {
         id: mainSlider
 
         Layout.fillWidth: true
+        visible: !row.expanded
         accessibleName: i18nc("accessible name of a screen's main slider", "%1, brightness", row.screenName)
         value: row.screen !== null && !row.detecting ? row.screen.level : null
         onMoved: level => row.client.call("SetLevel", [row.screen.output, level])
+    }
+
+    Loader {
+        Layout.fillWidth: true
+        active: row.expanded && row.screen !== null
+        visible: active
+
+        sourceComponent: ExpandedScreen {
+            client: row.client
+            screen: row.screen
+            screenName: row.screenName
+        }
     }
 
     // A StateChanged whose level is unchanged still puts back a slider the

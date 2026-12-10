@@ -57,6 +57,18 @@ pub struct PlasmaScreen {
 }
 
 impl PlasmaScreen {
+    /// The screen as it is once Plasma has applied `change`, checked by
+    /// [`check_change`].
+    pub fn apply(&mut self, change: OutputChange) {
+        match change {
+            OutputChange::Brightness(percent) => self.brightness_percent = Some(percent),
+            OutputChange::SdrBrightness(nits) => self.sdr_brightness_nits = Some(nits),
+            OutputChange::PeakOverride(nits) => self.peak_override_nits = nits,
+            OutputChange::Hdr(on) => self.hdr_on = on,
+            OutputChange::DdcCiAllowed(allowed) => self.ddc_ci_allowed = Some(allowed),
+        }
+    }
+
     /// An external DDC/CI-capable HDR screen with plausible values, for
     /// tests.
     pub fn test(output: &str) -> PlasmaScreen {
@@ -250,17 +262,27 @@ pub fn check_change(screens: &[PlasmaScreen], output: &str, change: OutputChange
             PEAK_NITS.end()
         ))),
         OutputChange::SdrBrightness(nits) => {
-            let max = screen.peak_override_nits.or(screen.peak_nits).unwrap_or(*PEAK_NITS.end()).min(*PEAK_NITS.end());
-            if (NORMAL_NITS_MIN..=max).contains(&nits) {
+            let range = normal_nits_range(screen);
+            if range.contains(&nits) {
                 Ok(change)
             } else {
                 Err(PlasmaError::Refused(format!(
-                    "HDR normal brightness {nits} nits is outside {NORMAL_NITS_MIN}–{max}"
+                    "HDR normal brightness {nits} nits is outside {}–{}",
+                    range.start(),
+                    range.end()
                 )))
             }
         }
         _ => Ok(change),
     }
+}
+
+/// The HDR normal brightness a screen accepts, nits: from 50 to its HDR
+/// peak brightness (the override, else what it reports), never above 2000
+/// (AC-MON-007.2).
+pub fn normal_nits_range(screen: &PlasmaScreen) -> std::ops::RangeInclusive<u32> {
+    let peak = screen.peak_override_nits.or(screen.peak_nits).unwrap_or(*PEAK_NITS.end());
+    NORMAL_NITS_MIN..=peak.clamp(NORMAL_NITS_MIN, *PEAK_NITS.end())
 }
 
 /// Why Plasma can't be reached or refused a change.
@@ -333,6 +355,12 @@ mod tests {
             brightness: Some(10_000),
             ddc_ci_allowed: Some(1),
         }
+    }
+
+    #[test]
+    fn normal_range_never_inverted() {
+        let dim = PlasmaScreen { peak_override_nits: None, peak_nits: Some(40), ..PlasmaScreen::test("DP-2") };
+        assert_eq!(normal_nits_range(&dim), 50..=50);
     }
 
     #[test]

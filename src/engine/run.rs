@@ -12,7 +12,7 @@ use crate::ddc::worker::{Worker, WorkerEvent};
 use crate::ddc::{DdcBackend, DdcDisplay, DdcError, DdcHandle};
 use crate::levels::{self, Range};
 use crate::pairing::{self, DisplayId, Pairing, ScreenId};
-use crate::plasma::{OutputChange, Plasma, PlasmaError, PlasmaScreen};
+use crate::plasma::{self, OutputChange, PEAK_NITS, Plasma, PlasmaError, PlasmaScreen};
 use crate::settings::{self, PairingMemory, Settings};
 
 /// What the document says of a screen whose display failed twice
@@ -31,6 +31,14 @@ pub enum EngineError {
     NoBrightness(String),
     /// Detection hasn't decided the screen's kind yet (AC-MON-002.4).
     Detecting(String),
+    /// An HDR request for a screen without HDR (AC-MON-007.3).
+    NoHdr(String),
+    /// HDR peak or normal brightness while HDR is off.
+    HdrOff(String),
+    /// A percent or nits value outside its range (AC-MON-007.2).
+    OutOfRange,
+    /// Plasma refused the change, with its reason.
+    Plasma(String),
     /// The engine has stopped: the service is shutting down.
     Stopped,
 }
@@ -42,6 +50,10 @@ impl fmt::Display for EngineError {
             EngineError::BadLevel => f.write_str("Level must be 0 to 100"),
             EngineError::NoBrightness(output) => write!(f, "No brightness control on {output}"),
             EngineError::Detecting(output) => write!(f, "Still looking for DDC/CI on {output}"),
+            EngineError::NoHdr(output) => write!(f, "{output} doesn't support HDR"),
+            EngineError::HdrOff(output) => write!(f, "HDR is off on {output}"),
+            EngineError::OutOfRange => f.write_str("Out of range"),
+            EngineError::Plasma(reason) => f.write_str(reason),
             EngineError::Stopped => f.write_str("Kuantum is stopping"),
         }
     }
@@ -57,6 +69,17 @@ enum Command {
     BeginAllDrag { reply: Reply<()> },
     SetAllLevel { level: i32, reply: Reply<Result<(), EngineError>> },
     Refresh { reply: Reply<()> },
+    Change { output: String, request: Request, reply: Reply<Result<(), EngineError>> },
+}
+
+/// A change to one of Plasma's per-screen controls (REQ-MON-007).
+#[derive(Debug, Clone, Copy)]
+enum Request {
+    /// Software brightness (or the backlight), percent.
+    Software(i32),
+    HdrPeak(i32),
+    HdrNormal(i32),
+    Hdr(bool),
 }
 
 /// Sends requests to the engine. Each method returns once the engine has
@@ -86,6 +109,34 @@ impl EngineHandle {
     /// (AC-MON-006.3).
     pub async fn refresh(&self) {
         let _ = self.ask(|reply| Command::Refresh { reply }).await;
+    }
+
+    /// Sets software brightness (or the backlight) to a percent 0–100, with
+    /// no range applied (REQ-MON-007).
+    pub async fn set_software(&self, output: &str, percent: i32) -> Result<(), EngineError> {
+        self.change(output, Request::Software(percent)).await
+    }
+
+    /// Sets HDR peak brightness, lowering HDR normal brightness to it when
+    /// that is higher (AC-MON-007.2, .4).
+    pub async fn set_hdr_peak(&self, output: &str, nits: i32) -> Result<(), EngineError> {
+        self.change(output, Request::HdrPeak(nits)).await
+    }
+
+    /// Sets HDR normal brightness (AC-MON-007.2).
+    pub async fn set_hdr_normal(&self, output: &str, nits: i32) -> Result<(), EngineError> {
+        self.change(output, Request::HdrNormal(nits)).await
+    }
+
+    /// Turns HDR on or off (REQ-MON-007).
+    pub async fn set_hdr(&self, output: &str, on: bool) -> Result<(), EngineError> {
+        self.change(output, Request::Hdr(on)).await
+    }
+
+    /// Answers once Plasma has applied or refused the change and the
+    /// document shows it.
+    async fn change(&self, output: &str, request: Request) -> Result<(), EngineError> {
+        self.ask(|reply| Command::Change { output: output.to_owned(), request, reply }).await.and_then(|r| r)
     }
 
     async fn ask<T>(&self, command: impl FnOnce(Reply<T>) -> Command) -> Result<T, EngineError> {
@@ -137,6 +188,8 @@ pub fn prepare(
         written_since_refresh: BTreeSet::new(),
         states: BTreeMap::new(),
         drag: None,
+        queued: BTreeMap::new(),
+        next_request: 0,
         detecting: true,
         generation: 0,
         job_running: false,
@@ -211,10 +264,24 @@ struct Detection {
     handles: Vec<Opened>,
 }
 
-/// Plasma's answer to a brightness change.
+/// Plasma's answer to a change.
 struct Applied {
     output: String,
     result: Result<(), PlasmaError>,
+    /// A request waiting for the answer; `None` for a level's brightness,
+    /// which counts as in flight.
+    request: Option<Pending>,
+}
+
+/// A `Change` request Plasma hasn't answered yet.
+struct Pending {
+    /// The request's number, for `Engine::queued`.
+    id: u64,
+    /// HDR goes from on to off on a `ddcci` screen with Plasma's DDC/CI switch on:
+    /// KWin then writes its own brightness to the monitor, so the engine
+    /// sends the screen's DDC/CI value again (technical checks § 1).
+    resend_ddc: bool,
+    reply: Reply<Result<(), EngineError>>,
 }
 
 struct Engine {
@@ -238,6 +305,12 @@ struct Engine {
     /// By output name.
     states: BTreeMap<String, ScreenState>,
     drag: Option<Drag>,
+    /// The changes of `Change` requests sent to Plasma and not yet
+    /// answered, by output name, with their request's number: a request is
+    /// checked against the screen as it will be once they apply.
+    queued: BTreeMap<String, Vec<(u64, OutputChange)>>,
+    /// The number of the next `Change` request.
+    next_request: u64,
     /// A detection is wanted or running: every screen but a laptop panel
     /// is `detecting` (AC-MON-002.4).
     detecting: bool,
@@ -524,7 +597,95 @@ impl Engine {
                 self.refresh();
                 let _ = reply.send(());
             }
+            Command::Change { output, request, reply } => match self.check_request(&output, request) {
+                Ok(changes) => {
+                    let resend_ddc = matches!(request, Request::Hdr(false))
+                        && self.ddc_bus(&output).is_some()
+                        && self.projected(&output).is_some_and(|s| s.hdr_on && s.ddc_ci_allowed == Some(true));
+                    let id = self.next_request;
+                    self.next_request += 1;
+                    self.send_changes(output, changes, Pending { id, resend_ddc, reply });
+                }
+                Err(err) => {
+                    let _ = reply.send(Err(err));
+                }
+            },
         }
+    }
+
+    /// The changes that carry out `request`, in order, or why it is
+    /// refused (AC-MON-007.2, .3, .4).
+    fn check_request(&self, output: &str, request: Request) -> Result<Vec<OutputChange>, EngineError> {
+        let screen = &self.projected(output).ok_or_else(|| EngineError::NoScreen(output.to_owned()))?;
+        let nits = |value: i32| u32::try_from(value).map_err(|_| EngineError::OutOfRange);
+        let hdr_on = || match (screen.hdr_supported, screen.hdr_on) {
+            (false, _) => Err(EngineError::NoHdr(output.to_owned())),
+            (true, false) => Err(EngineError::HdrOff(output.to_owned())),
+            (true, true) => Ok(()),
+        };
+        match request {
+            Request::Software(percent) => {
+                if screen.brightness_percent.is_none() {
+                    return Err(EngineError::NoBrightness(output.to_owned()));
+                }
+                let percent = u8::try_from(percent).ok().filter(|&p| p <= 100).ok_or(EngineError::OutOfRange)?;
+                Ok(vec![OutputChange::Brightness(percent)])
+            }
+            Request::Hdr(on) => {
+                if !screen.hdr_supported {
+                    return Err(EngineError::NoHdr(output.to_owned()));
+                }
+                Ok(vec![OutputChange::Hdr(on)])
+            }
+            Request::HdrPeak(value) => {
+                hdr_on()?;
+                let peak = nits(value).ok().filter(|n| PEAK_NITS.contains(n)).ok_or(EngineError::OutOfRange)?;
+                let mut changes = Vec::new();
+                if screen.sdr_brightness_nits.is_some_and(|normal| normal > peak) {
+                    changes.push(OutputChange::SdrBrightness(peak));
+                }
+                changes.push(OutputChange::PeakOverride(Some(peak)));
+                Ok(changes)
+            }
+            Request::HdrNormal(value) => {
+                hdr_on()?;
+                let normal = nits(value)
+                    .ok()
+                    .filter(|n| plasma::normal_nits_range(screen).contains(n))
+                    .ok_or(EngineError::OutOfRange)?;
+                Ok(vec![OutputChange::SdrBrightness(normal)])
+            }
+        }
+    }
+
+    /// The screen as Plasma reported it, with the changes queued for it
+    /// applied.
+    fn projected(&self, output: &str) -> Option<PlasmaScreen> {
+        let mut screen = self.screens.iter().find(|s| s.output == output)?.clone();
+        for (_, change) in self.queued.get(output).into_iter().flatten() {
+            screen.apply(*change);
+        }
+        Some(screen)
+    }
+
+    /// Queues `changes` with Plasma, all at once and in order, so no other
+    /// request's change lands between them, and answers `pending` through
+    /// [`Engine::on_applied`] with the first refusal, if any.
+    fn send_changes(&mut self, output: String, changes: Vec<OutputChange>, pending: Pending) {
+        let answers: Vec<_> = changes.iter().map(|&change| self.plasma.apply(&output, change)).collect();
+        let queued = self.queued.entry(output.clone()).or_default();
+        queued.extend(changes.into_iter().map(|change| (pending.id, change)));
+        let applied = self.applied_tx.clone();
+        tokio::spawn(async move {
+            let mut result = Ok(());
+            for answer in answers {
+                let answer = answer.await.unwrap_or(Err(PlasmaError::Gone));
+                if result.is_ok() {
+                    result = answer;
+                }
+            }
+            let _ = applied.send(Applied { output, result, request: Some(pending) });
+        });
     }
 
     fn set_level(&mut self, output: &str, level: i32) -> Result<(), EngineError> {
@@ -566,7 +727,7 @@ impl Engine {
                 let (output, applied) = (output.to_owned(), self.applied_tx.clone());
                 tokio::spawn(async move {
                     let result = answer.await.unwrap_or(Err(PlasmaError::Gone));
-                    let _ = applied.send(Applied { output, result });
+                    let _ = applied.send(Applied { output, result, request: None });
                 });
             }
         }
@@ -671,11 +832,14 @@ impl Engine {
     }
 
     fn on_applied(&mut self, applied: Applied) {
-        if let Some(state) = self.states.get_mut(&applied.output) {
+        let Applied { output, result, request } = applied;
+        if request.is_none()
+            && let Some(state) = self.states.get_mut(&output)
+        {
             state.in_flight = state.in_flight.saturating_sub(1);
         }
-        if let Err(err) = applied.result {
-            tracing::warn!("{}: brightness change failed: {err}", applied.output);
+        if let Err(err) = &result {
+            tracing::warn!("{output}: change failed: {err}");
         }
         // Plasma's screens show the change by the time it answers, but
         // their update may not have reached the engine yet.
@@ -685,6 +849,33 @@ impl Engine {
         } else {
             self.sync_screens();
         }
+        let Some(Pending { id, resend_ddc, reply }) = request else { return };
+        if let Some(queued) = self.queued.get_mut(&output) {
+            queued.retain(|(request, _)| *request != id);
+            if queued.is_empty() {
+                self.queued.remove(&output);
+            }
+        }
+        if resend_ddc && result.is_ok() {
+            self.resend_ddc(&output);
+        }
+        self.publish();
+        let _ = reply.send(result.map_err(|err| match err {
+            PlasmaError::Refused(reason) => EngineError::Plasma(reason),
+            other => EngineError::Plasma(other.to_string()),
+        }));
+    }
+
+    /// Sends a `ddcci` screen's DDC/CI value to its display again: the
+    /// value the engine last sent or read, which a write still on its way
+    /// may not have made the display's yet.
+    fn resend_ddc(&mut self, output: &str) {
+        let Some(bus) = self.ddc_bus(output) else { return };
+        let value = self.states.get(output).and_then(|s| s.basis);
+        let (Some(worker), Some(value)) = (self.workers.get(&bus), value) else { return };
+        tracing::info!("{}: HDR is off, sending DDC/CI brightness {value} again", self.name_on(bus));
+        worker.write(value);
+        self.written_since_refresh.insert(bus);
     }
 
     fn on_screens(&mut self, screens: Vec<PlasmaScreen>) {
@@ -1457,7 +1648,7 @@ mod tests {
         detect(&mut engine, &mut detected).await;
         engine.set_level("DP-2", 70).unwrap();
         // Plasma answers before the engine has seen its new screens.
-        engine.on_applied(Applied { output: String::from("DP-2"), result: Ok(()) });
+        engine.on_applied(Applied { output: String::from("DP-2"), result: Ok(()), request: None });
         assert_eq!(engine.states["DP-2"].level, Some(70));
     }
 
@@ -1472,5 +1663,277 @@ mod tests {
         engine.pairings.get_mut("DP-3").unwrap().bus = Some(8);
         engine.sync_screens();
         assert_eq!((engine.states["DP-2"].level, engine.states["DP-3"].level), (Some(90), Some(50)));
+    }
+
+    fn screen_doc(rig: &Rig, output: &str) -> Value {
+        rig.doc()["screens"].as_array().unwrap().iter().find(|s| s["output"] == output).unwrap().clone()
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_1_software_brightness() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_software("DP-2", 70).await.unwrap();
+        assert_eq!(rig.plasma.applied(), [(String::from("DP-2"), OutputChange::Brightness(70))]);
+        assert_eq!(screen_doc(&rig, "DP-2")["software"]["percent"], 70, "shown once applied");
+        assert_eq!(rig.level("DP-2"), 50, "the DDC/CI level stays");
+        assert!(rig.ddc.writes(8).is_empty());
+    }
+
+    #[tokio::test]
+    async fn software_brightness_moves_software_level() {
+        let (screens, _) = owners_machine();
+        let mut settings = Settings::default();
+        with_range(&mut settings, "DP-2", 10, 80);
+        let rig = rig(screens, vec![], settings).await;
+        rig.engine.set_software("DP-2", 45).await.unwrap();
+        assert_eq!(rig.plasma.applied(), [(String::from("DP-2"), OutputChange::Brightness(45))], "no range applied");
+        assert_eq!(rig.level("DP-2"), 50);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_1_hdr_peak() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_hdr_peak("DP-2", 600).await.unwrap();
+        assert_eq!(rig.plasma.applied(), [(String::from("DP-2"), OutputChange::PeakOverride(Some(600)))]);
+        let hdr = &screen_doc(&rig, "DP-2")["hdr"];
+        assert_eq!((hdr["peak"].clone(), hdr["normalRange"].clone()), (600.into(), serde_json::json!([50, 600])));
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_4_peak_below_normal_lowers_normal() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_hdr_normal("DP-2", 400).await.unwrap();
+        rig.engine.set_hdr_peak("DP-2", 300).await.unwrap();
+        assert_eq!(
+            rig.plasma.applied(),
+            [
+                (String::from("DP-2"), OutputChange::SdrBrightness(400)),
+                (String::from("DP-2"), OutputChange::SdrBrightness(300)),
+                (String::from("DP-2"), OutputChange::PeakOverride(Some(300))),
+            ]
+        );
+        let hdr = &screen_doc(&rig, "DP-2")["hdr"];
+        assert_eq!((hdr["peak"].clone(), hdr["normal"].clone()), (300.into(), 300.into()));
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_1_hdr_normal() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_hdr_normal("DP-2", 250).await.unwrap();
+        assert_eq!(rig.plasma.applied(), [(String::from("DP-2"), OutputChange::SdrBrightness(250))]);
+        assert_eq!(screen_doc(&rig, "DP-2")["hdr"]["normal"], 250);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_1_hdr_toggle() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_hdr("DP-3", false).await.unwrap();
+        assert_eq!(screen_doc(&rig, "DP-3")["hdr"]["on"], false);
+        rig.engine.set_hdr("DP-3", true).await.unwrap();
+        assert_eq!(screen_doc(&rig, "DP-3")["hdr"]["on"], true);
+        assert_eq!(
+            rig.plasma.applied(),
+            [(String::from("DP-3"), OutputChange::Hdr(false)), (String::from("DP-3"), OutputChange::Hdr(true))]
+        );
+    }
+
+    #[tokio::test]
+    async fn ac_mon_008_5_hdr_unsupported_refused() {
+        let sdr = PlasmaScreen { hdr_supported: false, hdr_on: false, ..PlasmaScreen::test("DP-2") };
+        let rig = rig(vec![sdr], vec![], Settings::default()).await;
+        let before = rig.state.borrow().clone();
+        for err in [
+            rig.engine.set_hdr("DP-2", true).await,
+            rig.engine.set_hdr_peak("DP-2", 600).await,
+            rig.engine.set_hdr_normal("DP-2", 200).await,
+        ] {
+            assert_eq!(err.unwrap_err().to_string(), "DP-2 doesn't support HDR");
+        }
+        assert!(rig.plasma.applied().is_empty());
+        assert_eq!(*rig.state.borrow(), before);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_008_5_hdr_off_refused() {
+        let off = PlasmaScreen { hdr_on: false, ..PlasmaScreen::test("DP-2") };
+        let rig = rig(vec![off], vec![], Settings::default()).await;
+        for err in [rig.engine.set_hdr_peak("DP-2", 600).await, rig.engine.set_hdr_normal("DP-2", 200).await] {
+            assert_eq!(err.unwrap_err().to_string(), "HDR is off on DP-2");
+        }
+        assert!(rig.plasma.applied().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_2_out_of_range_refused() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        let before = rig.state.borrow().clone();
+        for err in [
+            rig.engine.set_hdr_peak("DP-2", 99).await,
+            rig.engine.set_hdr_peak("DP-2", 2001).await,
+            rig.engine.set_hdr_normal("DP-2", 49).await,
+            rig.engine.set_hdr_normal("DP-2", 1406).await,
+            rig.engine.set_software("DP-2", -1).await,
+            rig.engine.set_software("DP-2", 101).await,
+        ] {
+            assert_eq!(err, Err(EngineError::OutOfRange));
+        }
+        assert_eq!(EngineError::OutOfRange.to_string(), "Out of range");
+        assert!(rig.plasma.applied().is_empty());
+        assert_eq!(*rig.state.borrow(), before);
+        let err = rig.engine.set_hdr("HDMI-9", true).await.unwrap_err();
+        assert_eq!(err.to_string(), "No screen HDMI-9");
+    }
+
+    #[tokio::test]
+    async fn software_without_brightness_refused() {
+        let dark = PlasmaScreen { brightness_percent: None, ..PlasmaScreen::test("DP-2") };
+        let rig = rig(vec![dark], vec![], Settings::default()).await;
+        let err = rig.engine.set_software("DP-2", 10).await.unwrap_err();
+        assert_eq!(err.to_string(), "No brightness control on DP-2");
+    }
+
+    #[tokio::test]
+    async fn plasma_refusal_is_returned() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.plasma.refuse_next("nope");
+        let err = rig.engine.set_hdr("DP-2", false).await.unwrap_err();
+        assert_eq!(err, EngineError::Plasma(String::from("nope")));
+        assert_eq!(err.to_string(), "nope");
+        assert_eq!(screen_doc(&rig, "DP-2")["hdr"]["on"], true);
+    }
+
+    #[tokio::test]
+    async fn via_ddc_ci_flag() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        assert_eq!(screen_doc(&rig, "DP-2")["software"]["viaDdcCi"], false, "HDR on");
+        rig.engine.set_hdr("DP-2", false).await.unwrap();
+        assert_eq!(screen_doc(&rig, "DP-2")["software"]["viaDdcCi"], true, "HDR off, switch on, ddcci");
+    }
+
+    #[tokio::test]
+    async fn hdr_off_resends_ddc_level() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_level("DP-2", 30).await.unwrap();
+        rig.last_write(8, 30).await;
+        let writes = rig.ddc.writes(8).len();
+        rig.engine.set_hdr("DP-2", false).await.unwrap();
+        eventually(|| rig.ddc.writes(8).len() > writes, || format!("writes {:?}", rig.ddc.writes(8))).await;
+        assert_eq!(rig.ddc.writes(8).last(), Some(&30));
+        rig.engine.set_hdr("DP-2", true).await.unwrap();
+        rig.engine.set_hdr("DP-3", false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(rig.ddc.writes(8).len(), writes + 1, "only when HDR goes off");
+        assert_eq!(rig.ddc.writes(9).len(), 1, "DP-3's value, sent again");
+    }
+
+    #[tokio::test]
+    async fn hdr_off_without_plasma_ddc_ci_sends_nothing() {
+        let screens = vec![PlasmaScreen { ddc_ci_allowed: Some(false), ..PlasmaScreen::test("DP-2") }];
+        let rig = rig(screens, vec![FakeDisplay::new(8)], Settings::default()).await;
+        rig.engine.set_hdr("DP-2", false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rig.ddc.writes(8).is_empty());
+    }
+
+    #[tokio::test]
+    async fn changes_reach_plasma_in_request_order() {
+        let (screens, displays) = owners_machine();
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(screens, displays);
+        detect(&mut engine, &mut detected).await;
+        let plasma = engine.plasma.clone();
+        for percent in [40, 41] {
+            let (reply, _) = oneshot::channel();
+            engine.handle(Command::Change { output: String::from("DP-2"), request: Request::Software(percent), reply });
+        }
+        // Queued with Plasma as the engine handles each request, not later
+        // from a task whose turn may come after the next request's.
+        let applied: Vec<_> = plasma.screens().borrow()[0].brightness_percent.into_iter().collect();
+        assert_eq!(applied, [41]);
+    }
+
+    /// Hands a `Change` request to an engine driven by hand; the receiver
+    /// has its answer.
+    fn change(engine: &mut Engine, output: &str, request: Request) -> oneshot::Receiver<Result<(), EngineError>> {
+        let (reply, answer) = oneshot::channel();
+        engine.handle(Command::Change { output: output.to_owned(), request, reply });
+        answer
+    }
+
+    #[tokio::test]
+    async fn hdr_off_resends_last_sent_level() {
+        let (screens, displays) = owners_machine();
+        let dir = TempDir::new().unwrap();
+        let ddc = FakeDdc::new(displays);
+        let plasma = Arc::new(FakePlasma::new(screens));
+        let (_, _, starter) = prepare(plasma, Arc::new(ddc.clone()), dir.path().to_owned());
+        let Starter { mut engine, mut detected, .. } = starter;
+        detect(&mut engine, &mut detected).await;
+        // The worker hasn't reported the write yet: the engine's last
+        // DDC/CI value is still the one detection read.
+        engine.set_level("DP-2", 30).unwrap();
+        let (reply, _) = oneshot::channel();
+        let pending = Pending { id: 0, resend_ddc: true, reply };
+        engine.on_applied(Applied { output: String::from("DP-2"), result: Ok(()), request: Some(pending) });
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(ddc.writes(8).last(), Some(&30), "writes {:?}", ddc.writes(8));
+    }
+
+    #[tokio::test]
+    async fn hdr_off_when_already_off_sends_nothing() {
+        let screens = vec![PlasmaScreen { hdr_on: false, ..PlasmaScreen::test("DP-2") }];
+        let rig = rig(screens, vec![FakeDisplay::new(8)], Settings::default()).await;
+        rig.engine.set_hdr("DP-2", false).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert!(rig.ddc.writes(8).is_empty(), "writes {:?}", rig.ddc.writes(8));
+    }
+
+    #[tokio::test]
+    async fn ac_mon_007_4_queued_peak_bounds_normal() {
+        let dp2 = PlasmaScreen {
+            sdr_brightness_nits: Some(500),
+            peak_override_nits: Some(1000),
+            ..PlasmaScreen::test("DP-2")
+        };
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(vec![dp2], vec![]);
+        detect(&mut engine, &mut detected).await;
+        let _peak = change(&mut engine, "DP-2", Request::HdrPeak(300));
+        // Plasma hasn't answered: the engine's screens still show peak 1000.
+        let mut normal = change(&mut engine, "DP-2", Request::HdrNormal(400));
+        assert_eq!(normal.try_recv(), Ok(Err(EngineError::OutOfRange)));
+        let mut ok = change(&mut engine, "DP-2", Request::HdrNormal(250));
+        assert!(ok.try_recv().is_err(), "accepted, waiting for Plasma");
+    }
+
+    #[tokio::test]
+    async fn hdr_nits_refused_after_queued_hdr_off() {
+        let (screens, _) = owners_machine();
+        let (Starter { mut engine, mut detected, .. }, _dir) = prepared(screens, vec![]);
+        detect(&mut engine, &mut detected).await;
+        let _off = change(&mut engine, "DP-2", Request::Hdr(false));
+        let mut peak = change(&mut engine, "DP-2", Request::HdrPeak(600));
+        assert_eq!(peak.try_recv(), Ok(Err(EngineError::HdrOff(String::from("DP-2")))));
+        let mut normal = change(&mut engine, "DP-2", Request::HdrNormal(200));
+        assert_eq!(normal.try_recv(), Ok(Err(EngineError::HdrOff(String::from("DP-2")))));
+    }
+
+    #[tokio::test]
+    async fn queued_changes_forgotten_once_answered() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.engine.set_hdr("DP-2", false).await.unwrap();
+        rig.engine.set_hdr("DP-2", true).await.unwrap();
+        rig.engine.set_hdr_peak("DP-2", 600).await.unwrap();
+        rig.plasma.refuse_next("nope");
+        assert!(rig.engine.set_hdr("DP-2", false).await.is_err());
+        rig.engine.set_hdr_normal("DP-2", 300).await.unwrap();
     }
 }

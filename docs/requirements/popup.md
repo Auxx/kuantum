@@ -148,9 +148,10 @@ order and the checkbox behaviour are _(My call.)_)
 - **AC-POP-004.2** The main slider is in levels (0–100, step 1). **Software
   brightness** on a `ddcci` screen is in percent (0–100, step 1, no range
   applied). The HDR sliders are in nits, from the document's
-  `hdr.peakRange` and `hdr.normalRange` with its `hdr.step`; a value off the
-  step (Plasma's 203) is shown as it is, and moving the slider snaps to the
-  step.
+  `hdr.peakRange` and `hdr.normalRange`; a value off the step (Plasma's
+  203) is shown as it is. A drag snaps to `hdr.step`; a wheel notch or
+  arrow key moves 1 nit, so 203 can be set again (owner decision,
+  2026-12-10).
 - **AC-POP-004.3** The HDR sliders appear when `hdr.on` turns true and
   disappear when it turns false, whichever way HDR was switched, without
   collapsing the screen. On a screen without HDR they never appear.
@@ -187,7 +188,7 @@ hand. _(My call.)_
   reports for it, so it doesn't jump under the pointer; on release it shows
   what the service reports again. Other sliders keep updating.
 - **AC-POP-005.4** One wheel notch over a slider moves that slider by one of
-  its steps (1 level, 1 percent, or `hdr.step` nits) and sends its request
+  its steps (1 level, 1 percent, or 1 nit) and sends its request
   (for All monitors, as in AC-POP-002.3), and the popup doesn't scroll. Over the popup outside a slider, the wheel scrolls
   the list of screens, if it scrolls.
 - **AC-POP-005.5** The popup grows with its content up to

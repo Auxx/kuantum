@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::ddc::DdcDisplay;
 use crate::levels::{self, Range};
-use crate::plasma::{NORMAL_NITS_MIN, PEAK_NITS, PlasmaScreen};
+use crate::plasma::{self, PEAK_NITS, PlasmaScreen};
 use crate::settings::{ScreenSettings, Settings};
 
 /// What a screen's main slider drives (AC-MON-004.1).
@@ -94,14 +94,14 @@ fn hdr(p: &PlasmaScreen) -> Value {
         });
     }
     let peak = p.peak_override_nits.or(p.peak_nits);
-    let normal_max = peak.unwrap_or(*PEAK_NITS.end()).min(*PEAK_NITS.end());
+    let normal = plasma::normal_nits_range(p);
     json!({
         "supported": true,
         "on": p.hdr_on,
         "peak": peak,
         "normal": p.sdr_brightness_nits,
         "peakRange": [PEAK_NITS.start(), PEAK_NITS.end()],
-        "normalRange": [NORMAL_NITS_MIN, normal_max],
+        "normalRange": [normal.start(), normal.end()],
         "step": HDR_STEP,
     })
 }

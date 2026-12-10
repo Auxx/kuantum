@@ -10,7 +10,11 @@
  * the levels, starts from the levels the screens have (AC-POP-002.3,
  * AC-POP-005.4). `moved(level)` comes with each change of the level the
  * user makes; a wheel change that doesn't reach the next level sends
- * nothing.
+ * nothing. With `sendOnRelease`, a drag sends one `moved()` on release, for
+ * values Plasma takes uncoalesced (AC-POP-005.1); a wheel notch sends at
+ * once, an arrow key when it is released. A wheel notch or arrow key moves
+ * by `stepSize`; a drag snaps to `dragStep`, when it is larger
+ * (AC-POP-004.2).
  */
 import QtQuick
 import QtQuick.Controls as QQC2
@@ -33,6 +37,9 @@ ColumnLayout {
     property int from: 0
     property int to: 100
     property int stepSize: 1
+    // What a drag snaps to; 0 for stepSize.
+    property int dragStep: 0
+    property bool sendOnRelease: false
 
     signal begin()
     signal moved(int level)
@@ -43,10 +50,16 @@ ColumnLayout {
     property bool pressBegun: false
     // The level of the last moved(); a change to the same level isn't sent.
     property int lastSent: -1
+    // An arrow key is held: Qt reports it as a press, which isn't a drag.
+    property bool keyDown: false
+    // With sendOnRelease, the level the held slider will send on release;
+    // -1 for none.
+    property int pendingLevel: -1
 
     // Shows the service's value again unless the slider is held.
     function sync() {
-        if (!slider.pressed && known) {
+        // Not `known`: in onValueChanged its binding may not have caught up.
+        if (!slider.pressed && value !== null && value !== undefined) {
             slider.value = value;
         }
     }
@@ -59,6 +72,15 @@ ColumnLayout {
             return i18nc("nits next to a slider", "%1 nits", number);
         }
         return String(number);
+    }
+
+    // `level` on the drag step, counted from `from`; `to` stays reachable.
+    function snap(level) {
+        if (dragStep <= stepSize) {
+            return level;
+        }
+        const snapped = from + Math.round((level - from) / dragStep) * dragStep;
+        return Math.min(Math.max(snapped, from), to);
     }
 
     function startDrag() {
@@ -106,6 +128,20 @@ ColumnLayout {
             enabled: root.known
             Accessible.name: root.accessibleName
 
+            // A value set while the old range held it in was clamped
+            // (AC-POP-004.3); the slider's own range has changed by now.
+            onFromChanged: root.sync()
+            onToChanged: root.sync()
+
+            Keys.onPressed: event => {
+                root.keyDown = true;
+                event.accepted = false;
+            }
+            Keys.onReleased: event => {
+                root.keyDown = false;
+                event.accepted = false;
+            }
+
             onPressedChanged: {
                 if (pressed) {
                     if (!root.pressBegun) {
@@ -114,12 +150,24 @@ ColumnLayout {
                     }
                 } else {
                     root.pressBegun = false;
+                    const level = root.pendingLevel;
+                    root.pendingLevel = -1;
+                    if (level !== -1 && !(root.known && level === root.value)) {
+                        // Shows the value sent until the service reports it.
+                        root.lastSent = level;
+                        root.moved(level);
+                        return;
+                    }
                     root.sync();
                 }
             }
 
             onMoved: {
-                const level = Math.round(value);
+                let level = Math.round(value);
+                if (pressed && !root.keyDown && root.dragStep > root.stepSize) {
+                    level = root.snap(level);
+                    value = level;
+                }
                 if (pressed) {
                     if (!root.pressBegun) {
                         root.pressBegun = true;
@@ -131,6 +179,10 @@ ColumnLayout {
                         return;
                     }
                     root.startDrag();
+                }
+                if (pressed && root.sendOnRelease) {
+                    root.pendingLevel = level;
+                    return;
                 }
                 if (level !== root.lastSent) {
                     root.lastSent = level;

@@ -36,13 +36,8 @@ impl FakePlasma {
             return Err(PlasmaError::Refused(reason));
         }
         self.screens.send_modify(|screens| {
-            let Some(screen) = screens.iter_mut().find(|screen| screen.output == output) else { return };
-            match change {
-                OutputChange::Brightness(percent) => screen.brightness_percent = Some(percent),
-                OutputChange::SdrBrightness(nits) => screen.sdr_brightness_nits = Some(nits),
-                OutputChange::PeakOverride(nits) => screen.peak_override_nits = nits,
-                OutputChange::Hdr(on) => screen.hdr_on = on,
-                OutputChange::DdcCiAllowed(allowed) => screen.ddc_ci_allowed = Some(allowed),
+            if let Some(screen) = screens.iter_mut().find(|screen| screen.output == output) {
+                screen.apply(change);
             }
         });
         self.applied.lock().unwrap().push((output.to_owned(), change));
