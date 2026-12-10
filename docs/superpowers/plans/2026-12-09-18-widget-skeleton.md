@@ -39,6 +39,8 @@ widget showed the calls to use.
   `"mismatch"`. On the name disappearing, the client calls `GetState` once
   (which D-Bus activation answers by starting the service, D-1.2) and only
   shows `notRunning` if that fails.
+- The client calls `GetState` when it loads, and restarts the service after
+  its name disappears at most 3 times a minute (AC-POP-007.1).
 - Texts are REQ-POP-007's, exactly.
 - `scripts/dev-install.sh`: `cargo build`; write
   `~/.local/share/dbus-1/services/org.hexmode.Kuantum.service` with

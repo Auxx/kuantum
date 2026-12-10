@@ -227,8 +227,9 @@ units), as in the [mockup](#popup-mockup).
   in this order, and turns the button into **Collapse**:
   - **DDC/CI brightness** (DDC/CI screens), in levels;
   - **Backlight** (laptop panels) or **Software brightness** (other
-    screens), in percent. While HDR is off and Plasma's DDC/CI switch is on
-    for that screen, Plasma applies software brightness over DDC/CI; the
+    screens): on those screens the main slider, in levels; on a DDC/CI
+    screen, Software brightness in percent (REQ-POP-004). While HDR is
+    off and Plasma's DDC/CI switch is on for that screen, Plasma applies software brightness over DDC/CI; the
     slider then shows the note "Plasma applies this over DDC/CI".
     _(My call.)_
   - **HDR peak brightness** and **HDR normal brightness**, in nits, when
@@ -252,7 +253,7 @@ units), as in the [mockup](#popup-mockup).
 - **When the service can't be reached** (not running, crashed): the popup
   shows "Kuantum's service isn't running" instead of the sliders, and comes
   back by itself when the service does. **When the widget and the service
-  report different versions:** the popup shows both versions and says to
+  report different interface versions (D-1.3):** the popup shows both versions and says to
   log out and back in, or reinstall. **When there are no screens:** "No
   screens found". _(My call.)_
 

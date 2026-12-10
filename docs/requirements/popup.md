@@ -87,7 +87,7 @@ are _(My call.)_)
 - **AC-POP-002.2** The slider shows the state document's `allLevel`. While
   `allLevel` is `null`, the slider is disabled and shows no number.
 - **AC-POP-002.3** Pressing the slider sends `BeginAllDrag`; each change of
-  its value while it is held sends `SetAllLevel(level)`. A change by
+  its level while it is held sends `SetAllLevel(level)`. A change by
   keyboard or by the mouse wheel counts as a drag too: the first such change
   after the slider gets keyboard focus, or after the pointer enters it, sends
   `BeginAllDrag` before its `SetAllLevel`. Pressing without moving changes
@@ -107,8 +107,8 @@ decision for the rows and Expand, 2026-12-09; the tag is _(My call.)_)
 - **AC-POP-003.1** Advanced mode shows one row per entry of the state
   document's `screens`, in the document's order (by output name).
 - **AC-POP-003.2** A row shows, on its first line, the screen name, its tag
-  and an icon-only Expand button (icon `arrow-down`, tooltip and accessible
-  name **Expand**), and under it the screen's main slider from 0 to 100 in
+  and an icon-only Expand button (icon `arrow-down`, tooltip **Expand**,
+  accessible name **Expand `<name>`**), and under it the screen's main slider from 0 to 100 in
   steps of 1 with its level as a number. The slider shows `level`, is
   disabled with no number while `level` is `null`, sends
   `SetLevel(output, level)` on each change, and has the accessible name
@@ -130,7 +130,7 @@ order and the checkbox behaviour are _(My call.)_)
 **Acceptance criteria**
 
 - **AC-POP-004.1** Expanding turns the button into Collapse (icon `arrow-up`,
-  tooltip and accessible name **Collapse**) and shows, in this order, each
+  tooltip **Collapse**, accessible name **Collapse `<name>`**) and shows, in this order, each
   control the screen has, each with its label above its slider:
   - `ddcci`: **DDC/CI brightness** (the main slider), then **Software
     brightness** (`software.percent`, sent with
@@ -140,7 +140,9 @@ order and the checkbox behaviour are _(My call.)_)
   - then, while `hdr.on` is true, **HDR peak brightness** (`hdr.peak`, sent
     with `SetHdrPeak`) and **HDR normal brightness** (`hdr.normal`, sent with
     `SetHdrNormal`);
-  - then, when `hdr.supported` is true, the **HDR** checkbox.
+  - then, when `hdr.supported` is true, the **HDR** checkbox, with the
+    accessible name **`<name>`, HDR**.
+
   Each slider's accessible name is **`<name>`, `<label>`** ("Left, DDC/CI
   brightness").
 - **AC-POP-004.2** The main slider is in levels (0–100, step 1). **Software
@@ -173,7 +175,10 @@ hand. _(My call.)_
 
 - **AC-POP-005.1** Each change of a slider's value sends its request at
   once, while the slider is still moving; the widget doesn't wait, throttle
-  or batch (the service keeps only the latest value, AC-MON-006.2).
+  or batch (the service keeps only the latest value, AC-MON-006.2). The
+  exception is **HDR peak brightness** and **HDR normal brightness**, which
+  go to Plasma uncoalesced: a drag of either sends once, on release; a wheel
+  notch or key press sends at once. _(My call.)_
 - **AC-POP-005.2** Every `StateChanged` updates the open popup: a change
   made with the keys, scrolling on the tray icon, System Settings, the HDR
   Calibration tool or a read after `Refresh` shows without reopening the
@@ -182,16 +187,21 @@ hand. _(My call.)_
   reports for it, so it doesn't jump under the pointer; on release it shows
   what the service reports again. Other sliders keep updating.
 - **AC-POP-005.4** One wheel notch over a slider moves that slider by one of
-  its steps (1 level, 1 percent, or `hdr.step` nits) and sends its request,
-  and nothing else moves. Over the popup outside a slider, the wheel scrolls
+  its steps (1 level, 1 percent, or `hdr.step` nits) and sends its request
+  (for All monitors, as in AC-POP-002.3), and the popup doesn't scroll. Over the popup outside a slider, the wheel scrolls
   the list of screens, if it scrolls.
 - **AC-POP-005.5** The popup grows with its content up to
   `Kirigami.Units.gridUnit * 24` high; beyond that the list of screens
   scrolls and the toolbar stays in place. Four collapsed screens, or two
   expanded ones, fit or scroll; none is cut off. _(My call.)_
 - **AC-POP-005.6** A request the service refuses (AC-MON-008.5) is logged
-  by the widget with its error message, and the control shows what the
-  document says again.
+  by the widget with its error message, the service's message shows under
+  the control for 5 seconds, and the control shows what the document says
+  again. _(My call.)_
+- **AC-POP-005.7** Each time the popup opens, the widget sends `Refresh`
+  once (not while a message from REQ-POP-007 shows). The popup shows the
+  levels it already has at once (NF-1.1) and updates when the read finds a
+  change (AC-POP-005.2).
 
 ## REQ-POP-006: Tooltip
 
@@ -205,7 +215,8 @@ popup. _(My call.)_
   with **—** for a level that is `null`.
 - **AC-POP-006.2** While the popup would show a message instead of sliders
   (REQ-POP-007), the tooltip shows that message's first line under the
-  title, not levels the widget had before.
+  title, not levels the widget had before. Until the first answer from the
+  service (AC-POP-007.6), it shows the title only.
 
 ## REQ-POP-007: Service states
 
@@ -215,14 +226,17 @@ goes away. (D-1.2, D-1.3; texts _(My call.)_)
 
 **Acceptance criteria**
 
-- **AC-POP-007.1** When the service can't be reached, the popup shows
-  **Kuantum's service isn't running** and, under it, **Its log may say why:
-  `journalctl --user -t kuantum`**. The widget shows it only after calling
-  the service again has failed: when the service's bus name disappears
-  (a crash, `pkill kuantum`), the widget calls `GetState`, which D-Bus
-  activation answers by starting the service. It then calls again whenever
-  the bus name appears and each time the popup opens, and shows the sliders
-  as soon as a call succeeds, without the popup being reopened.
+- **AC-POP-007.1** When the widget loads (with the panel, at login), it
+  calls `GetState`, which D-Bus activation answers by starting the service
+  (D-1.2), so the service runs before the popup is ever opened. When the
+  service's bus name disappears (a crash, `pkill kuantum`), the widget calls
+  `GetState` again the same way, at most 3 times a minute. Only when such a
+  call fails, or the limit is reached, the popup shows **Kuantum's service
+  isn't running** and, under it, **Its log may say why: `journalctl --user
+  -t kuantum`**. From then on the widget calls again whenever the bus name
+  appears and each time the popup opens, and shows the sliders as soon as a
+  call succeeds, without the popup being reopened. While such a call is
+  pending, the popup shows the busy indicator of AC-POP-007.6.
 - **AC-POP-007.2** The widget expects `InterfaceVersion` 1. When the service
   reports another one, or none, the popup shows **Kuantum's widget and
   service don't match** and, under it, **Widget `<widget version>`, service
@@ -234,10 +248,14 @@ goes away. (D-1.2, D-1.3; texts _(My call.)_)
 - **AC-POP-007.4** While a screen is `detecting`, its row shows **Looking for
   DDC/CI…** under the name and its slider is disabled. In Simple mode, while
   any screen is detecting, the note shows under the All monitors slider,
-  which still moves the screens whose level is known.
-- **AC-POP-007.5** A screen with a `warning` shows the `dialog-warning` icon
-  and the warning's text (**Not responding over DDC/CI**) next to its name
-  in Advanced mode. In Simple mode the same icon and **`<name>`: Not
+  which still moves the screens whose level is known. An expanded screen
+  that is detecting shows only the note and its disabled main slider, with
+  no label and no other control, since the service refuses requests for it
+  (AC-MON-008.5).
+- **AC-POP-007.5** A screen whose `warning` isn't `null` shows the
+  `dialog-warning` icon and the widget's own text **Not responding over
+  DDC/CI** (not the service's string, which bypasses `i18n()`) next to its
+  name in Advanced mode. In Simple mode the same icon and **`<name>`: Not
   responding over DDC/CI** show under the All monitors slider, one line per
   such screen. The warning goes when the service clears it.
 - **AC-POP-007.6** Until the first answer from the service arrives, the
