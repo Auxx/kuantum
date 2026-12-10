@@ -423,7 +423,9 @@ The same model as Kinoteka's. _(My call.)_
 
 - **PR checks** on every pull request and push to `master`, on a Fedora
   runner (container): formatting, Clippy with warnings as errors, the tests,
-  `qmllint` on the widget, building the source RPM, and the version check.
+  `qmllint` on the widget, building the source RPM, and the version check,
+  after a title check that fails a pull request titled in the _Conventional
+  Commits_ style.
 - **Version.** One version, in `Cargo.toml`; the widget's metadata and the
   RPM spec carry copies, and the version check fails when they disagree.
   The widget and the service report it to each other (D-1.3).

@@ -1,6 +1,6 @@
-# PR checks (REQ-REL-001): formatting, Clippy and the tests, in a Fedora
-# container so the service builds against the libraries Fedora ships, for
-# every pull request and every push to master.
+# PR checks (REQ-REL-001): the pull request title, then formatting, Clippy and
+# the tests, in a Fedora container so the service builds against the libraries
+# Fedora ships, for every pull request and every push to master.
 name: checks
 
 on:
@@ -20,7 +20,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Pull request titles become the commits on master, which the changelog is
+  # made from, so they are plain sentences, not Conventional Commits
+  # (AC-REL-001.5). The title is read from the API rather than the event, so
+  # "Re-run failed jobs" after fixing the title checks the new one.
+  pr-title:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      pull-requests: read
+    steps:
+      - name: Title is not a Conventional Commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          title=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json title --jq .title)
+          echo "Title: $title"
+          if printf '%s' "$title" | grep -Eq '^[a-z]+(\([^)]*\))?!?: '; then
+            echo "::error::The pull request title uses the Conventional Commits style. Write a plain sentence for users, e.g. 'Full screen covers the whole screen again', then re-run the failed jobs."
+            exit 1
+          fi
+
   linux:
+    # After the title check; on a push to master that check is skipped.
+    needs: pr-title
+    if: ${{ !failure() && !cancelled() }}
     runs-on: ubuntu-latest
     container: registry.fedoraproject.org/fedora:45
     # A hung download (dnf, rustup) fails the run instead of holding the
