@@ -177,10 +177,10 @@ impl LibDdcutil {
                 display.max_brightness = max;
             }
             Err(err) => {
+                // The engine logs every display found, with its error; a
+                // permission problem is also an error of its own (NF-4.3).
                 if matches!(err, DdcError::Permission(_)) {
                     tracing::error!("/dev/i2c-{bus}: {err}");
-                } else {
-                    tracing::warn!("/dev/i2c-{bus} isn't usable: {err}");
                 }
                 display.error = Some(err.to_string());
             }

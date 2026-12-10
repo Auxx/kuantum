@@ -93,7 +93,9 @@ INFO pairing DP-3 ↔ i2c-9 (order)
 - `pairing` says which display drives which screen, and the rule that
   decided it: `user-choice`, `remembered`, `connector`, `edid` or `order`.
   `pairing eDP-1: panel` is a laptop panel; `pairing DP-3: unpaired` is a
-  screen without a display, which gets software brightness.
+  screen without a display, and `pairing DP-3 ↔ i2c-9 (order, unusable:
+  software brightness)` a screen whose display doesn't answer: both get
+  software brightness.
 
 **A wrong pairing** looks like this: moving one screen's slider changes
 the other monitor. It happens with identical monitors whose driver doesn't

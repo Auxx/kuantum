@@ -33,6 +33,8 @@ struct Mailbox {
     /// The newest value not yet being written.
     write: Option<u16>,
     refresh: bool,
+    /// Stop once the waiting write, if any, is done.
+    finish: bool,
     stop: bool,
 }
 
@@ -72,6 +74,20 @@ impl Worker {
         self.update(|mailbox| mailbox.refresh = true);
     }
 
+    /// Stops the workers once each has written its waiting value, if any,
+    /// and waits for them; the displays finish in parallel. A waiting read
+    /// is skipped. Blocking, as dropping is.
+    pub fn finish_all(mut workers: Vec<Worker>) {
+        for worker in &workers {
+            worker.update(|mailbox| mailbox.finish = true);
+        }
+        for worker in &mut workers {
+            if let Some(thread) = worker.thread.take() {
+                let _ = thread.join();
+            }
+        }
+    }
+
     fn update(&self, f: impl FnOnce(&mut Mailbox)) {
         let (mailbox, wake) = &*self.shared;
         f(&mut mailbox.lock().unwrap());
@@ -94,15 +110,18 @@ enum Job {
     Read,
 }
 
-/// The next job, waiting for one; `None` once the worker is stopped. A
-/// waiting write goes before a read.
+/// The next job, waiting for one; `None` once the worker is stopped, or
+/// finished with no write waiting. A waiting write goes before a read.
 fn next_job(shared: &Shared) -> Option<Job> {
     let (mailbox, wake) = &**shared;
-    let mut mailbox = wake.wait_while(mailbox.lock().unwrap(), |m| !m.stop && m.write.is_none() && !m.refresh).unwrap();
+    let mut mailbox =
+        wake.wait_while(mailbox.lock().unwrap(), |m| !m.stop && !m.finish && m.write.is_none() && !m.refresh).unwrap();
     if mailbox.stop {
         None
     } else if let Some(value) = mailbox.write.take() {
         Some(Job::Write(value))
+    } else if mailbox.finish {
+        None
     } else {
         mailbox.refresh = false;
         Some(Job::Read)
@@ -365,5 +384,35 @@ mod tests {
         drop(worker);
         assert_eq!(fake.writes(8), [10]);
         assert_eq!(rx.try_recv(), Ok(WorkerEvent::Written { bus: 8, value: 10 }));
+    }
+
+    #[test]
+    fn finish_writes_waiting_value() {
+        let fake = FakeDdc::new(vec![display(8, 200), display(9, 200)]);
+        let (tx, _rx) = unbounded_channel();
+        let (first, second) = (start(&fake, 8, &tx), start(&fake, 9, &tx));
+        first.write(10);
+        second.write(30);
+        std::thread::sleep(Duration::from_millis(20));
+        first.write(20);
+        second.write(40);
+        let begin = Instant::now();
+        Worker::finish_all(vec![first, second]);
+        assert_eq!(fake.writes(8), [10, 20]);
+        assert_eq!(fake.writes(9), [30, 40]);
+        // The two displays finish in parallel: about 380 ms, not 760.
+        assert!(begin.elapsed() < Duration::from_millis(700), "took {:?}", begin.elapsed());
+    }
+
+    #[test]
+    fn finish_skips_waiting_refresh() {
+        let fake = FakeDdc::new(vec![FakeDisplay { read_delay: Duration::from_millis(500), ..display(8, 0) }]);
+        let (tx, _rx) = unbounded_channel();
+        let worker = start(&fake, 8, &tx);
+        let begin = Instant::now();
+        worker.refresh();
+        Worker::finish_all(vec![worker]);
+        // At most the one read already started.
+        assert!(begin.elapsed() < Duration::from_millis(900), "took {:?}", begin.elapsed());
     }
 }

@@ -267,9 +267,7 @@ impl Engine {
             self.screens = latest;
             self.sync_screens();
         }
-        if !self.screens.is_empty() {
-            self.start_detection();
-        }
+        self.start_detection();
         self.publish();
         let mut plasma_open = true;
         loop {
@@ -307,6 +305,7 @@ impl Engine {
         self.detecting = true;
         self.drag = None;
         self.pairings.clear();
+        self.displays.clear();
         self.ddc_values.clear();
         self.written_since_refresh.clear();
         let workers: Vec<Worker> = std::mem::take(&mut self.workers).into_values().collect();
@@ -322,15 +321,16 @@ impl Engine {
 
     /// Runs detection number `self.generation` off the runtime. `workers`
     /// and `stale` hold displays open, and libddcutil's redetect closes
-    /// every open display under them: they are dropped first, which waits
-    /// for their DDC/CI calls (AC-MON-006.5).
+    /// every open display under them: they are stopped first, the workers
+    /// once they have sent their waiting value, so a level set just before
+    /// a hotplug isn't lost.
     fn spawn_job(&mut self, workers: Vec<Worker>, stale: Vec<Box<dyn DdcHandle>>) {
         self.job_running = true;
         let generation = self.generation;
         let (ddc, detected) = (self.ddc.clone(), self.detected_tx.clone());
         tokio::spawn(async move {
             let found = tokio::task::spawn_blocking(move || {
-                drop(workers);
+                Worker::finish_all(workers);
                 drop(stale);
                 let displays = ddc.detect();
                 let handles: Vec<_> = displays.iter().filter(|d| d.usable).map(|d| (d.bus, ddc.open(d.bus))).collect();
@@ -412,7 +412,13 @@ impl Engine {
         let pairings = pairing::pair(&screen_ids, &display_ids, &memory);
         let mut changed = false;
         for p in &pairings {
+            let usable = |bus| self.displays.iter().any(|d| d.bus == bus && d.usable);
             match p.bus {
+                Some(bus) if !usable(bus) => tracing::info!(
+                    "pairing {} ↔ i2c-{bus} ({}, unusable: software brightness)",
+                    p.output,
+                    p.rule.as_str()
+                ),
                 Some(bus) => tracing::info!("pairing {} ↔ i2c-{bus} ({})", p.output, p.rule.as_str()),
                 None => tracing::info!("pairing {}: {}", p.output, p.rule.as_str()),
             }
@@ -682,18 +688,15 @@ impl Engine {
     }
 
     fn on_screens(&mut self, screens: Vec<PlasmaScreen>) {
-        let outputs = |screens: &[PlasmaScreen]| screens.iter().map(|s| s.output.clone()).collect::<Vec<_>>();
+        let outputs = |screens: &[PlasmaScreen]| screens.iter().map(|s| s.output.clone()).collect::<BTreeSet<_>>();
         let added_or_removed = outputs(&screens) != outputs(&self.screens);
         self.screens = screens;
         if added_or_removed {
-            self.drag = None;
-            if !self.screens.is_empty() {
-                // Also syncs the screens.
-                self.start_detection();
-                return;
-            }
+            // Also ends the drag and syncs the screens.
+            self.start_detection();
+        } else {
+            self.sync_screens();
         }
-        self.sync_screens();
     }
 
     /// Sends the state document, if it changed.
@@ -1139,12 +1142,10 @@ mod tests {
         let ddc = FakeDdc::new(displays);
         ddc.set_detect_delay(Duration::from_secs(2));
         let mut rig = rig_now(screens, ddc);
-        let started = Instant::now();
         let answer = tokio::time::timeout(Duration::from_millis(100), rig.engine.set_level("DP-2", 10)).await;
         assert!(answer.is_ok(), "no answer while detecting");
         let doc = rig.doc();
         assert!(doc["screens"].as_array().unwrap().iter().all(|s| s["detecting"] == true && s["level"].is_null()));
-        assert!(started.elapsed() < Duration::from_millis(100));
         let doc = rig.doc_until(all_detected).await;
         assert_eq!(screen(&doc, "DP-2")["kind"], "ddcci");
         assert_eq!(screen(&doc, "DP-3")["level"], 50);
@@ -1268,15 +1269,55 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn waits_for_first_screens() {
+    async fn level_set_before_hotplug_is_kept() {
+        let (screens, _) = owners_machine();
+        let slow = |bus| FakeDisplay { write_delay: Duration::from_millis(200), ..FakeDisplay::new(bus) };
+        let mut rig = rig(screens, vec![slow(8), slow(9)], Settings::default()).await;
+        rig.engine.set_level("DP-2", 20).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        // 20 is being written; 30 waits.
+        rig.engine.set_level("DP-2", 30).await.unwrap();
+        rig.plasma.set_screens(with_hdmi());
+        let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 3 && all_detected(doc)).await;
+        assert_eq!(rig.ddc.writes(8), [20, 30]);
+        assert_eq!(screen(&doc, "DP-2")["level"], 30);
+    }
+
+    #[tokio::test]
+    async fn reordered_screens_do_not_redetect() {
+        let (screens, displays) = owners_machine();
+        let rig = rig(screens, displays, Settings::default()).await;
+        rig.plasma.set_screens(vec![PlasmaScreen::test("DP-3"), PlasmaScreen::test("DP-2")]);
+        // The document sorts screens, so nothing there shows the new order.
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(rig.ddc.detect_count(), 1);
+        assert!(all_detected(&rig.doc()));
+    }
+
+    #[tokio::test]
+    async fn displays_cleared_while_detecting() {
+        let (screens, displays) = owners_machine();
+        let mut rig = rig(screens, displays, Settings::default()).await;
+        assert_eq!(rig.doc()["displays"].as_array().unwrap().len(), 2);
+        rig.ddc.set_detect_delay(Duration::from_millis(300));
+        rig.plasma.set_screens(with_hdmi());
+        let doc = rig.doc_until(|doc| doc["screens"][0]["detecting"] == true).await;
+        assert_eq!(doc["displays"], serde_json::json!([]));
+        let doc = rig.doc_until(all_detected).await;
+        assert_eq!(doc["displays"].as_array().unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn ac_mon_002_2_detects_at_start_without_screens() {
         let (screens, displays) = owners_machine();
         let mut rig = rig_now(vec![], FakeDdc::new(displays));
-        tokio::time::sleep(Duration::from_millis(100)).await;
-        assert_eq!(rig.ddc.detect_count(), 0);
+        rig.doc_until(|doc| doc["displays"].as_array().unwrap().len() == 2).await;
+        assert_eq!(rig.ddc.detect_count(), 1);
+        // Screens appearing are screens added.
         rig.plasma.set_screens(screens);
         let doc = rig.doc_until(|doc| doc["screens"].as_array().unwrap().len() == 2 && all_detected(doc)).await;
         assert_eq!(screen(&doc, "DP-2")["kind"], "ddcci");
-        assert_eq!(rig.ddc.detect_count(), 1);
+        assert_eq!(rig.ddc.detect_count(), 2);
     }
 
     #[tokio::test]
@@ -1357,7 +1398,7 @@ mod tests {
             "display i2c-9: unusable (no reply)",
             "display i2c-10: HKC S2741LM, connector HDMI-A-1, usable, brightness 50/100",
             "pairing DP-2 ↔ i2c-8 (order)",
-            "pairing DP-3 ↔ i2c-9 (order)",
+            "pairing DP-3 ↔ i2c-9 (order, unusable: software brightness)",
             "pairing eDP-1: panel",
         ] {
             assert!(log.contains(line), "no `{line}` in the log:\n{log}");
