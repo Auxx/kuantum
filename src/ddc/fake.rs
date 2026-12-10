@@ -111,7 +111,8 @@ impl DdcBackend for FakeDdc {
             .iter()
             .map(|display| DdcDisplay {
                 bus: display.bus,
-                model: String::from("FAKE"),
+                mfg: String::from("HKC"),
+                model: String::from("S2741LM"),
                 serial: String::new(),
                 edid_hash: display.edid_hash.clone(),
                 connector: display.connector.clone(),
@@ -194,6 +195,7 @@ mod tests {
         assert!(displays.iter().all(|d| d.usable && d.error.is_none()));
         assert_eq!((displays[1].brightness, displays[1].max_brightness), (40, 100));
         assert_eq!(displays[0].edid_hash, FakeDisplay::new(8).edid_hash);
+        assert_eq!((displays[0].mfg.as_str(), displays[0].model.as_str()), ("HKC", "S2741LM"));
     }
 
     #[test]

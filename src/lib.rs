@@ -4,6 +4,7 @@
 pub mod dbus;
 pub mod ddc;
 pub mod edid;
+pub mod engine;
 pub mod levels;
 pub mod log;
 pub mod pairing;

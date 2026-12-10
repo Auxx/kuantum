@@ -34,6 +34,9 @@ pub struct PlasmaScreen {
     pub output: String,
     pub uuid: String,
     pub make: String,
+    /// The EDID's three-letter manufacturer ID (`HKC`), as libddcutil
+    /// reports it too.
+    pub eisa_id: String,
     pub model: String,
     pub serial: String,
     pub edid_hash: String,
@@ -61,6 +64,7 @@ impl PlasmaScreen {
             output: output.to_owned(),
             uuid: format!("uuid-{output}"),
             make: String::from("HKC OVERSEAS LIMITED"),
+            eisa_id: String::from("HKC"),
             model: String::from("S2741LM"),
             serial: String::from("0000000000001"),
             edid_hash: String::from("356c6cc8137514a5"),
@@ -125,6 +129,7 @@ pub fn screen_from_events(ev: &DeviceEvents) -> Option<PlasmaScreen> {
         output,
         uuid: text(&ev.uuid),
         make: text(&ev.make),
+        eisa_id: text(&ev.eisa_id),
         model: text(&ev.model),
         serial: text(&ev.serial_number),
         edid_hash: edid::hash(&edid_bytes),
@@ -339,6 +344,7 @@ mod tests {
                 output: String::from("DP-2"),
                 uuid: String::from("4bba1192-8382-4d12-b13a-b12feeecf14c"),
                 make: String::from("HKC OVERSEAS LIMITED"),
+                eisa_id: String::from("HKC"),
                 model: String::from("S2741LM"),
                 serial: String::from("0000000000001"),
                 edid_hash: String::from("356c6cc8137514a5"),
