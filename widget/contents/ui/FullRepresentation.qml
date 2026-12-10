@@ -58,6 +58,45 @@ PlasmaExtras.Representation {
         return Array.from(Plasmoid.configuration.expanded).indexOf(output) !== -1;
     }
 
+    // One row per output name, kept in the document's order. A row stays
+    // with its screen while other screens come and go, so a held slider is
+    // neither destroyed nor moved to another screen (AC-POP-005.2, .3).
+    function syncRows() {
+        const outputs = screens.map(screen => screen.output);
+        for (let i = rowModel.count - 1; i >= 0; i--) {
+            if (outputs.indexOf(rowModel.get(i).output) === -1) {
+                rowModel.remove(i);
+            }
+        }
+        for (let i = 0; i < outputs.length; i++) {
+            let at = -1;
+            for (let j = i; j < rowModel.count; j++) {
+                if (rowModel.get(j).output === outputs[i]) {
+                    at = j;
+                    break;
+                }
+            }
+            if (at === -1) {
+                rowModel.insert(i, {
+                    "output": outputs[i]
+                });
+            } else if (at !== i) {
+                rowModel.move(at, i, 1);
+            }
+        }
+    }
+
+    function screenFor(output) {
+        return screens.find(screen => screen.output === output) || null;
+    }
+
+    onScreensChanged: syncRows()
+    Component.onCompleted: syncRows()
+
+    ListModel {
+        id: rowModel
+    }
+
     function toggleExpanded(output) {
         const list = Array.from(Plasmoid.configuration.expanded);
         const at = list.indexOf(output);
@@ -80,7 +119,6 @@ PlasmaExtras.Representation {
             Layout.fillWidth: true
             advanced: Plasmoid.configuration.advanced
             onAdvancedToggled: on => Plasmoid.configuration.advanced = on
-            onSettingsClicked: Plasmoid.internalAction("configure").trigger()
         }
 
         PlasmaExtras.PlaceholderMessage {
@@ -115,20 +153,17 @@ PlasmaExtras.Representation {
                 width: scroll.availableWidth
                 spacing: Kirigami.Units.largeSpacing
 
-                // A number, not the screens: a StateChanged that keeps the
-                // count keeps the rows, so a held slider isn't destroyed
-                // under the pointer (AC-POP-005.3).
                 Repeater {
-                    model: popup.screens.length
+                    model: rowModel
 
                     ScreenRow {
-                        required property int index
+                        required property string output
 
                         Layout.fillWidth: true
                         client: popup.client
-                        screen: popup.screens[index] || null
-                        expanded: screen !== null && popup.isExpanded(screen.output)
-                        onToggleExpanded: popup.toggleExpanded(screen.output)
+                        screen: popup.screenFor(output)
+                        expanded: popup.isExpanded(output)
+                        onToggleExpanded: popup.toggleExpanded(output)
                     }
                 }
             }

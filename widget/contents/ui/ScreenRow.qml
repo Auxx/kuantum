@@ -1,8 +1,8 @@
 /*
  * Advanced mode: one screen's row (REQ-POP-003). Its first line has the
- * screen name, a warning while the screen isn't responding (AC-POP-007.5),
- * the tag and the Expand button; under it, while the screen is detecting,
- * the note of AC-POP-007.4, then the main slider. The popup keeps which
+ * screen name, the tag and the Expand button; under it, while the screen
+ * isn't responding, the warning (AC-POP-007.5), while it is detecting, the
+ * note of AC-POP-007.4, then the main slider. The popup keeps which
  * screens are expanded, by output name (AC-POP-004.5); plan 21 fills the
  * expanded view in here.
  */
@@ -53,18 +53,6 @@ ColumnLayout {
             elide: Text.ElideRight
         }
 
-        Kirigami.Icon {
-            Layout.preferredWidth: Kirigami.Units.iconSizes.small
-            Layout.preferredHeight: Kirigami.Units.iconSizes.small
-            visible: row.hasWarning
-            source: "dialog-warning"
-        }
-
-        PlasmaComponents.Label {
-            visible: row.hasWarning
-            text: i18n("Not responding over DDC/CI")
-        }
-
         PlasmaComponents.Label {
             visible: row.tag !== ""
             text: row.tag
@@ -83,6 +71,25 @@ ColumnLayout {
             PlasmaComponents.ToolTip.visible: hovered
             PlasmaComponents.ToolTip.delay: 1000
             onClicked: row.toggleExpanded()
+        }
+    }
+
+    // On its own line, so the name stays readable (AC-POP-007.5).
+    RowLayout {
+        Layout.fillWidth: true
+        visible: row.hasWarning
+        spacing: Kirigami.Units.smallSpacing
+
+        Kirigami.Icon {
+            Layout.preferredWidth: Kirigami.Units.iconSizes.small
+            Layout.preferredHeight: Kirigami.Units.iconSizes.small
+            source: "dialog-warning"
+        }
+
+        PlasmaComponents.Label {
+            Layout.fillWidth: true
+            text: i18n("Not responding over DDC/CI")
+            wrapMode: Text.Wrap
         }
     }
 
