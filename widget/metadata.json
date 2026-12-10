@@ -1,0 +1,17 @@
+{
+    "KPlugin": {
+        "Id": "org.hexmode.kuantum",
+        "Name": "Kuantum",
+        "Description": "Monitor brightness over DDC/CI, in HDR and SDR",
+        "Icon": "brightness-high",
+        "Category": "System Information",
+        "License": "MIT",
+        "Version": "0.1.0",
+        "Authors": [{ "Name": "Aleksandr 'Aux' Ivanov" }],
+        "EnabledByDefault": true
+    },
+    "KPackageStructure": "Plasma/Applet",
+    "X-Plasma-API-Minimum-Version": "6.0",
+    "X-Plasma-NotificationArea": "true",
+    "X-Plasma-NotificationAreaCategory": "Hardware"
+}

@@ -113,4 +113,8 @@ Run them before pushing:
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+scripts/qmllint.sh
 ```
+
+`scripts/qmllint.sh` lints every QML file of the widget with `qmllint`
+(`sudo dnf install qt6-qtdeclarative-devel jq`).

@@ -1,6 +1,7 @@
-# PR checks (REQ-REL-001): the pull request title, then formatting, Clippy and
-# the tests, in a Fedora container so the service builds against the libraries
-# Fedora ships, for every pull request and every push to master.
+# PR checks (REQ-REL-001): the pull request title, then formatting, Clippy,
+# the tests and qmllint on the widget, in a Fedora container so the service
+# builds against the libraries Fedora ships, for every pull request and every
+# push to master.
 name: checks
 
 on:
@@ -57,7 +58,10 @@ jobs:
       # are installed from the start so the image doesn't change later.
       - name: Install packages
         # rustup comes from Fedora, so it is pinned by the image.
-        run: dnf install -y gcc git pkgconf-pkg-config libddcutil-devel wayland-devel rustup
+        # qmllint, jq and the QML modules the widget imports (plan 18).
+        run: >-
+          dnf install -y gcc git pkgconf-pkg-config libddcutil-devel wayland-devel rustup
+          qt6-qtdeclarative-devel jq libplasma kf6-kirigami plasma-workspace
 
       - name: Install rustup
         run: |
@@ -84,3 +88,8 @@ jobs:
 
       - name: test
         run: cargo test --locked
+
+      # Every widget file; any warning fails, except Plasma's i18n() calls,
+      # which qmllint can't see (scripts/qmllint.sh).
+      - name: qmllint
+        run: scripts/qmllint.sh
